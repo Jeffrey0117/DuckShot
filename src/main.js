@@ -24,6 +24,7 @@ const {
 } = require("./lib/screenSourceMap");
 const { buildProviderChain, uploadWithFallback } = require("./upload/providers");
 const createFamily = require("family-kit");
+const { createMemWatch } = require("./lib/memWatch");
 
 app.commandLine.appendSwitch('--disable-gpu-sandbox');
 // 常駐的覆蓋層視窗在背景時不能被節流（否則 show 出來第一幀會延遲）
@@ -426,6 +427,25 @@ class DukshotApp {
 
     // 主視窗先上，再預建常駐的截圖覆蓋層（老機器啟動時不要兩個視窗搶 CPU）
     setTimeout(() => this.prewarmCaptureWindow(), 1500);
+
+    // 2026-12-01 記憶體紀錄 + 保險 (src/lib/memWatch.js): 每 10 分鐘記一行到 mem.log;
+    // 主程序超過 1.5GB 又沒在做事 → 安靜重開 (之前開兩週吃到 10GB, OBS 都開不起來)
+    this.busyCount = 0;
+    this.memWatch = createMemWatch({ app: electron.app, userDataDir: userDataPath, isBusy: () => this.isBusy() });
+    this.memWatch.start();
+  }
+
+  /** 正在截圖 (覆蓋層開著)、上傳、辨識 → 保險重開要等一下 */
+  isBusy() {
+    const cw = this.captureWindow;
+    return this.busyCount > 0 || !!(cw && !cw.isDestroyed() && cw.isVisible());
+  }
+
+  /** 做一件事: 記到 mem.log 的次數裡, 做的時候算「在忙」 */
+  async track(name, work) {
+    this.memWatch?.count(name);
+    this.busyCount = (this.busyCount || 0) + 1;
+    try { return await work(); } finally { this.busyCount -= 1; }
   }
 
   createMainWindow() {
@@ -452,7 +472,8 @@ class DukshotApp {
 
     // 視窗準備好後顯示
     this.mainWindow.once("ready-to-show", () => {
-      this.mainWindow.show();
+      // 2026-12-01 記憶體保險自己重開的 → 不跳主視窗 (使用者沒叫它)
+      if (!process.argv.includes("--quiet-restart")) this.mainWindow.show();
 
       // 套用已儲存的置頂狀態（顯式同步 true/false，並確保層級/工作區狀態正確）
       const alwaysOnTop = store.get("alwaysOnTop") === true;
@@ -819,7 +840,7 @@ class DukshotApp {
 
         const thumbnailSize = displayPhysicalSize(displayUnderCursor().display);
 
-        const sources = await desktopCapturer.getSources({
+        const sources = await (this.memWatch?.count("getSources"), desktopCapturer).getSources({
           types: ["screen", "window"],
           thumbnailSize: thumbnailSize,
           fetchWindowIcons: false,
@@ -1150,7 +1171,7 @@ class DukshotApp {
       try {
         const { extractWithGemini, formatConfidence } = require("./ocr/textExtractor");
         const apiKey = store.get("geminiApiKey") || "";
-        const result = await extractWithGemini(imageData, apiKey);
+        const result = await this.track("ocrGemini", () => extractWithGemini(imageData, apiKey));
         if (result.text) {
           return {
             success: true,
@@ -1508,6 +1529,7 @@ class DukshotApp {
     }
 
     ipcMain.handle("get-thumbnail", async (event, filePath, width = 300) => {
+      this.memWatch?.count("thumb");
       try {
         if (!filePath || typeof filePath !== "string") {
           console.warn("[get-thumbnail] Invalid filePath:", filePath);
@@ -1644,13 +1666,13 @@ class DukshotApp {
 
         // 使用 Electron net.fetch（走 Chromium 網路層 + 系統憑證庫），
         // 才能穿過某些環境（防毒／企業代理）的 TLS 攔截，避免 "fetch failed"。
-        const result = await uploadWithFallback(chain, {
+        const result = await this.track("upload", () => uploadWithFallback(chain, {
           bytes: buffer,
           filename: filename || "screenshot.png",
           contentType: contentType || "image/png",
           fetch: (url, init) => net.fetch(url, init),
           version: app.getVersion?.() || "1.0",
-        });
+        }));
         if (result.attempts.some((a) => a.error)) {
           console.warn("[upload] 前面的圖床失敗，已改用", result.provider, result.attempts);
         }
@@ -1718,7 +1740,7 @@ class DukshotApp {
   // 多螢幕：按下快捷鍵時依游標所在螢幕挑對應來源。
   async refreshScreenSourceId() {
     try {
-      const sources = await desktopCapturer.getSources({
+      const sources = await (this.memWatch?.count("getSources"), desktopCapturer).getSources({
         types: ["screen"],
         thumbnailSize: { width: 0, height: 0 },
       });
@@ -1775,6 +1797,7 @@ class DukshotApp {
   }
 
   async startRegionCapture() {
+    this.memWatch?.count("regionCapture");
     const tStart = Date.now();
     if (this.captureActive) {
       return { success: false, error: "截圖視窗已開啟" };
@@ -1997,7 +2020,7 @@ class DukshotApp {
       cw && !cw.isDestroyed()
         ? electron.screen.getDisplayMatching(cw.getBounds())
         : displayUnderCursor().display;
-    const sources = await desktopCapturer.getSources({
+    const sources = await (this.memWatch?.count("getSources"), desktopCapturer).getSources({
       types: ["screen"],
       thumbnailSize: displayPhysicalSize(display),
     });
@@ -2012,7 +2035,7 @@ class DukshotApp {
     try {
       // 多螢幕：抓游標所在的螢幕；縮圖尺寸 = 該螢幕物理像素
       const { display } = displayUnderCursor();
-      const sources = await desktopCapturer.getSources({
+      const sources = await (this.memWatch?.count("getSources"), desktopCapturer).getSources({
         types: ["screen"],
         thumbnailSize: displayPhysicalSize(display),
       });
@@ -2032,7 +2055,7 @@ class DukshotApp {
     try {
       // desktopCapturer 只能一次抓所有視窗的縮圖；尺寸壓在游標所在螢幕的物理像素，不放大
       const { display } = displayUnderCursor();
-      const sources = await desktopCapturer.getSources({
+      const sources = await (this.memWatch?.count("getSources"), desktopCapturer).getSources({
         types: ["window"],
         thumbnailSize: displayPhysicalSize(display),
         fetchWindowIcons: false,
@@ -2065,6 +2088,7 @@ class DukshotApp {
   // 寫檔 + 通知主視窗 + 分類 toast：所有截圖路徑共用。回傳與 list-screenshots 同形狀的 entry
   // （id = path|mtime），renderer 直接插入清單，之後 fs.watch 重列時 id 一致不閃爍。
   async writeScreenshotFile(buffer, format = "png", label = "") {
+    this.memWatch?.count("save");
     const targetDir = await this.getValidSaveDir();
     await fs.mkdir(targetDir, { recursive: true }).catch((err) => {
       console.warn(`[writeScreenshotFile] 建立目錄失敗，嘗試繼續: ${err.message}`);
@@ -2218,7 +2242,7 @@ class DukshotApp {
       this.sendToOcrWindow("ocr-start", { image: imageData });
 
       const { extractText, formatConfidence } = require("./ocr/textExtractor");
-      const result = await extractText({ imageData, screenBounds });
+      const result = await this.track("ocr", () => extractText({ imageData, screenBounds }));
       if (requestId !== this.ocrRequestId) return; // 已有更新的辨識請求，丟棄本次結果
       if (result.text) {
         this.sendToOcrWindow("ocr-result", {
