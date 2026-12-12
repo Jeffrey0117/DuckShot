@@ -33,6 +33,10 @@ app.commandLine.appendSwitch('--disable-backgrounding-occluded-windows');
 app.commandLine.appendSwitch('--disable-renderer-backgrounding');
 // 注意：不要加 --disable-software-rasterizer（老筆電 GPU 被封鎖時需要軟體後備）；
 // --disable-features=VizDisplayCompositor 在現代 Chromium 早已無效，一併移除。
+// 2026-12-12 記憶體漏洞的根因：Windows 新式擷取 (WGC) 每開一次桌面串流，主程序就留下約 21 MB 不還
+// (Electron 38，40 次區域截圖 +849 MB)。改走舊式 DXGI 擷取，60 次只在 ±30 MB 內浮動，速度一樣約 1 秒。
+// 重現方法：scripts/capture-leak-check/ 。
+app.commandLine.appendSwitch('disable-features', 'AllowWgcScreenCapturer');
 
 // 在應用程式初始化前設定快取路徑至用戶目錄
 const userDataPath = path.join(os.homedir(), 'AppData', 'Local', 'Dukshot');

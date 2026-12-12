@@ -1,0 +1,24 @@
+<!doctype html><meta charset="utf-8"><canvas id="c"></canvas>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+// Same steps as DuckShot capture.html loadScreenFromStream.
+async function grab({ sourceId, w, h, variant }) {
+  canvas.width = w; canvas.height = h;
+  let stream = null; let video = null;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory: {
+      chromeMediaSource: 'desktop', chromeMediaSourceId: sourceId, minWidth: w, maxWidth: w, minHeight: h, maxHeight: h } } });
+    video = document.createElement('video');
+    video.srcObject = stream;
+    await new Promise((res) => { video.onloadedmetadata = () => video.play().then(res, res); });
+    await new Promise((res) => video.requestVideoFrameCallback(() => res()));
+    ctx.drawImage(video, 0, 0, w, h);
+    return 'ok';
+  } catch (e) { return String(e); }
+  finally {
+    if (stream) stream.getTracks().forEach((t) => t.stop());
+    if (variant !== 'N' && video) { video.pause(); video.srcObject = null; video.removeAttribute('src'); video.load(); }
+  }
+}
+</script>

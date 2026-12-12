@@ -791,6 +791,7 @@
         async loadScreenFromStream({ sourceId, width, height }, seq) {
           const t0 = Date.now();
           let stream = null;
+          let video = null;
           const stale = () => seq !== this.captureSeq; // 使用者已按 Esc 或又開了新一輪
           try {
             const pending = navigator.mediaDevices.getUserMedia({
@@ -818,7 +819,7 @@
             }
 
             const tStream = Date.now() - t0;
-            const video = document.createElement('video');
+            video = document.createElement('video');
             video.srcObject = stream;
             await new Promise((resolve, reject) => {
               const timer = setTimeout(() => reject(new Error('video metadata timeout')), 1500);
@@ -852,6 +853,8 @@
             await this.loadScreenFromFallback(seq);
           } finally {
             try { if (stream) stream.getTracks().forEach((t) => t.stop()); } catch {}
+            // 影片元素也要放掉：只停串流不清 srcObject，GPU 程序每次會留約 4 MB (2026-12-12 實測)
+            try { if (video) { video.pause(); video.srcObject = null; video.load(); } } catch {}
           }
         }
 

@@ -1,6 +1,6 @@
 {
   "name": "duckshot",
-  "version": "1.2.8",
+  "version": "1.2.9",
   "description": "DuckShot - 高畫質桌面截圖工具 (Electron)",
   "main": "src/main.js",
   "scripts": {
@@ -10,7 +10,8 @@
     "build": "electron-builder",
     "build:win": "electron-builder --win",
     "build:mac": "electron-builder --mac",
-    "build:linux": "electron-builder --linux"
+    "build:linux": "electron-builder --linux",
+    "leak-check": "electron scripts/capture-leak-check/main.js"
   },
   "repository": {
     "type": "git",
