@@ -1,0 +1,255 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Windows.Forms;
+using Doorbell.Core;
+using Doorbell.Region;
+
+namespace DuckShotDoorbell
+{
+    /// <summary>
+    /// DuckShot's doorbell: stays resident (a few MB), owns the capture hotkeys, does freeze + select + copy/save itself,
+    /// and wakes DuckShot (Electron) only for upload, OCR, the sort toast, the main window and settings.
+    /// </summary>
+    static class Program
+    {
+        const string AppId = "duckshot";
+        static readonly string DataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Dukshot");
+
+        static JsonSettingsFile settingsFile;
+        static DuckShotSettings settings;
+        static HotkeyWindow hotkeys;
+        static Waker waker;
+        static NotifyIcon tray;
+        static RegionOverlay overlay;
+        static Control ui;
+
+        [STAThread]
+        static int Main(string[] args)
+        {
+            if (Array.IndexOf(args, "--ping") >= 0) return SingleInstance.Ping(AppId);
+            Log.Path = Path.Combine(DataDir, "doorbell.log");
+            if (!SingleInstance.TryAcquire(AppId)) return 0;
+
+            settingsFile = new JsonSettingsFile(Path.Combine(DataDir, "settings.json"));
+            settings = DuckShotSettings.From(settingsFile.Current);
+            if (!settings.DoorbellEnabled) { Log.Write("doorbellEnabled=false, exiting"); return 0; }
+
+            SelfRestart.Install(AppId);
+            Application.EnableVisualStyles();
+            ui = new Control();
+            ui.CreateControl();
+            var exe = AppLocator.FindDuckShotExe(AppDomain.CurrentDomain.BaseDirectory);
+            waker = new Waker(exe);
+            Log.Write($"start (DuckShot: {exe ?? "not found"})");
+
+            hotkeys = new HotkeyWindow();
+            RegisterHotkeys();
+            settingsFile.Changed += () => ui.BeginInvoke((Action)OnSettingsChanged);
+            tray = CreateTray();
+            if (Array.IndexOf(args, "--self-test") >= 0) SelfTest();
+            else Prewarm();
+            Application.Run();
+            tray.Visible = false;
+            return 0;
+        }
+
+        static void OnSettingsChanged()
+        {
+            settings = DuckShotSettings.From(settingsFile.Current);
+            if (!settings.DoorbellEnabled) { Log.Write("doorbellEnabled turned off"); Application.Exit(); return; }
+            RegisterHotkeys();
+        }
+
+        static void RegisterHotkeys()
+        {
+            hotkeys.UnregisterAll();
+            if (!settings.HotkeysEnabled) return;
+            Bind(settings.Region, StartRegion);
+            Bind(settings.Fullscreen, CaptureFullscreen);
+            Bind(settings.Window, CaptureWindow);
+        }
+
+        static void Bind(string accel, Action action)
+        {
+            if (accel == null) return;
+            if (!Hotkey.TryParse(accel, out var hk)) { Log.Write($"hotkey not understood, skipped: {accel}"); return; }
+            if (!hotkeys.Register(hk, action)) Log.Write($"hotkey taken by another program: {accel}");
+        }
+
+        // ---------- capture ----------
+
+        static void StartRegion()
+        {
+            if (overlay != null && !overlay.IsDisposed) return;
+            var sw = Stopwatch.StartNew();
+            var bounds = ScreenGrab.ScreenUnderCursor();
+            var frozen = ScreenGrab.Capture(bounds, !settings.HideCursor);
+            var grabMs = sw.ElapsedMilliseconds;
+            overlay = new RegionOverlay(frozen, bounds, OnRegionAction);
+            overlay.Shown += (s, e) => Log.Write($"[perf] key->visible {sw.ElapsedMilliseconds}ms (grab {grabMs}ms, {bounds.Width}x{bounds.Height})");
+            overlay.FormClosed += (s, e) => { overlay = null; waker.Flush(); };
+            overlay.Show();
+        }
+
+        static void OnRegionAction(RegionAction act, Bitmap crop, Rectangle screenRect)
+        {
+            if (crop == null) return; // cancel
+            using (crop)
+            {
+                try
+                {
+                    switch (act)
+                    {
+                        case RegionAction.Copy: CopyImage(crop); break;
+                        case RegionAction.Save: SaveAndCopy(crop); break;
+                        case RegionAction.Continue:
+                            SaveAndCopy(crop);
+                            var bounds = overlay.Bounds;
+                            overlay.Refreeze(ScreenGrab.Capture(bounds, !settings.HideCursor));
+                            break;
+                        case RegionAction.Upload:
+                            waker.Queue("upload", WriteTemp(crop));
+                            break;
+                        case RegionAction.Ocr:
+                            waker.Queue("ocr", WriteTemp(crop), screenRect.X.ToString(), screenRect.Y.ToString(), screenRect.Width.ToString(), screenRect.Height.ToString());
+                            break;
+                    }
+                }
+                catch (Exception e) { Log.Write($"{act} failed: {e}"); }
+            }
+        }
+
+        static void CaptureFullscreen() => CaptureAndSave(ScreenGrab.ScreenUnderCursor());
+        static void CaptureWindow() => CaptureAndSave(ScreenGrab.ForegroundWindowBounds());
+
+        static void CaptureAndSave(Rectangle bounds)
+        {
+            try
+            {
+                using (var bmp = ScreenGrab.Capture(bounds, !settings.HideCursor)) SaveAndCopy(bmp);
+                waker.Flush();
+            }
+            catch (Exception e) { Log.Write("capture failed: " + e); }
+        }
+
+        static void SaveAndCopy(Bitmap bmp)
+        {
+            var dir = SaveFile.ResolveDir(settings.SaveDirectory);
+            Directory.CreateDirectory(dir);
+            var path = Path.Combine(dir, SaveFile.FileName(DateTime.UtcNow));
+            bmp.Save(path, ImageFormat.Png);
+            CopyImage(bmp);
+            waker.Queue("saved", path);
+        }
+
+        static void CopyImage(Bitmap bmp)
+        {
+            var data = new DataObject();
+            var png = new MemoryStream();
+            bmp.Save(png, ImageFormat.Png);
+            data.SetData("PNG", false, png);
+            data.SetData(DataFormats.Bitmap, true, bmp);
+            Clipboard.SetDataObject(data, true, 5, 50);
+        }
+
+        static string WriteTemp(Bitmap bmp)
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "duckshot-doorbell");
+            Directory.CreateDirectory(dir);
+            foreach (var old in Directory.GetFiles(dir, "*.png"))
+                try { if (File.GetCreationTimeUtc(old) < DateTime.UtcNow.AddHours(-1)) File.Delete(old); } catch { }
+            var path = Path.Combine(dir, Guid.NewGuid().ToString("N") + ".png");
+            bmp.Save(path, ImageFormat.Png);
+            return path;
+        }
+
+        /// <summary>
+        /// The first press after start was 205 ms vs 62 ms warm (JIT). Build and paint one throwaway overlay
+        /// off-screen two seconds after start so the first real press is warm too.
+        /// </summary>
+        static void Prewarm()
+        {
+            var t = new Timer { Interval = 2000 };
+            t.Tick += (s, e) =>
+            {
+                t.Stop();
+                t.Dispose();
+                try
+                {
+                    var bounds = new Rectangle(-32000, -32000, 64, 64);
+                    using (var tiny = ScreenGrab.Capture(new Rectangle(0, 0, 64, 64), false))
+                    using (var o = new RegionOverlay((Bitmap)tiny.Clone(), bounds, (a, b, r) => { }))
+                    using (var bmp = new Bitmap(64, 64))
+                    {
+                        o.SetSelectionForTest(new Rectangle(4, 4, 40, 40));
+                        o.DrawToBitmap(bmp, new Rectangle(0, 0, 64, 64));
+                    }
+                    using (var png = new MemoryStream()) TinyPng(png);
+                }
+                catch (Exception ex) { Log.Write("prewarm failed: " + ex.Message); }
+            };
+            t.Start();
+        }
+
+        static void TinyPng(Stream s)
+        {
+            using (var b = new Bitmap(4, 4)) b.Save(s, ImageFormat.Png);
+        }
+
+        /// <summary>
+        /// `--self-test`: open the overlay as if the hotkey was pressed, draw a selection, render the overlay
+        /// to %TEMP%\duckshot-doorbell-selftest.png, then quit. Used to check the overlay without a person.
+        /// </summary>
+        static void SelfTest()
+        {
+            // Same as a real start: prewarm, then the first "press" three seconds later.
+            Prewarm();
+            var press = new Timer { Interval = 3000 };
+            press.Tick += (s0, e0) => { press.Stop(); StartRegion(); };
+            press.Start();
+            var t = new Timer { Interval = 3700 };
+            t.Tick += (s, e) =>
+            {
+                t.Stop();
+                overlay.SetSelectionForTest(new Rectangle(200, 150, 640, 360));
+                overlay.Update();
+                using (var bmp = new Bitmap(overlay.ClientSize.Width, overlay.ClientSize.Height))
+                {
+                    overlay.DrawToBitmap(bmp, new Rectangle(Point.Empty, bmp.Size));
+                    bmp.Save(Path.Combine(Path.GetTempPath(), "duckshot-doorbell-selftest.png"), ImageFormat.Png);
+                }
+                overlay.Close();
+                Application.Exit();
+            };
+            t.Start();
+        }
+
+        // ---------- tray ----------
+
+        static NotifyIcon CreateTray()
+        {
+            Icon icon;
+            using (var s = typeof(Program).Assembly.GetManifestResourceStream("app.ico")) icon = s != null ? new Icon(s) : SystemIcons.Application;
+            var menu = new ContextMenuStrip();
+            menu.Items.Add("開啟 DuckShot", null, (s, e) => waker.Send("show"));
+            menu.Items.Add("開始區域截圖", null, (s, e) => ui.BeginInvoke((Action)StartRegion));
+            menu.Items.Add("設定", null, (s, e) => waker.Send("settings"));
+            var auto = new ToolStripMenuItem("開機自動啟動") { Checked = Autostart.IsOn(AppId) };
+            auto.Click += (s, e) => { auto.Checked = !auto.Checked; Autostart.Set(AppId, Application.ExecutablePath, auto.Checked); };
+            menu.Items.Add(auto);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("結束 DuckShot", null, (s, e) =>
+            {
+                // Only tell DuckShot to quit when it is running; Send would otherwise start it.
+                if (Process.GetProcessesByName("DuckShot").Length > 0) waker.Send("quit");
+                Application.Exit();
+            });
+            var t = new NotifyIcon { Icon = icon, Text = "DuckShot", ContextMenuStrip = menu, Visible = true };
+            t.DoubleClick += (s, e) => waker.Send("show");
+            return t;
+        }
+    }
+}
