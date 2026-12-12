@@ -1,18 +1,35 @@
-// Copied from doorbell-kit electron/doorbell.js (Jeffrey0117/doorbell-kit, v0.1.0). Update both together.
+// Copied from doorbell-kit electron/doorbell.js (Jeffrey0117/doorbell-kit, v0.2.0). Update both together.
 'use strict';
 // doorbell-kit / electron side. Zero dependencies; copy into the app (keep this header).
-// The doorbell (a small resident C# program) wakes the app with: App.exe --doorbell <cmd> [args...]
-// When the app is already running, Electron hands the same argv to the 'second-instance' event.
+// The doorbell (a small resident C# program) wakes the app with ONE switch:
+//   App.exe --doorbell=<base64url(JSON {cmd, args})>
+// One switch, not `--doorbell cmd args`: when the app is already running, Chromium rebuilds the argv it hands
+// to 'second-instance' with every switch moved in front of plain arguments (and treats "-1920" as a switch),
+// so positional arguments would arrive scrambled.
 
 const { spawnSync, spawn } = require('child_process');
 const fs = require('fs');
 
-/** Find `--doorbell <cmd> [args...]` in an argv list. */
+const PREFIX = '--doorbell=';
+
+function encodeCommand(cmd, args = []) {
+  return PREFIX + Buffer.from(JSON.stringify({ cmd, args })).toString('base64url');
+}
+
+/** Find and decode `--doorbell=...` anywhere in an argv list. Returns null for anything malformed. */
 function parseCommand(argv) {
   if (!Array.isArray(argv)) return null;
-  const i = argv.indexOf('--doorbell');
-  if (i === -1 || i + 1 >= argv.length) return null;
-  return { cmd: String(argv[i + 1]), args: argv.slice(i + 2).map(String) };
+  const raw = argv.find((a) => typeof a === 'string' && a.startsWith(PREFIX));
+  if (!raw) return null;
+  try {
+    const o = JSON.parse(Buffer.from(raw.slice(PREFIX.length), 'base64url').toString('utf8'));
+    if (!o || typeof o.cmd !== 'string' || !o.cmd) return null;
+    const args = Array.isArray(o.args) ? o.args : [];
+    if (!args.every((a) => typeof a === 'string')) return null;
+    return { cmd: o.cmd, args };
+  } catch {
+    return null;
+  }
 }
 
 /** The doorbell answers `--ping` with exit code 0 when an instance holds its mutex. */
@@ -57,4 +74,4 @@ function createIdleQuitter({ minutes, isIdle, quit, now = Date.now, setInterval:
   return { start, stop, touch };
 }
 
-module.exports = { parseCommand, isDoorbellRunning, startDoorbell, createIdleQuitter };
+module.exports = { parseCommand, encodeCommand, isDoorbellRunning, startDoorbell, createIdleQuitter };

@@ -123,9 +123,10 @@ namespace DuckShotDoorbell
                         case RegionAction.Copy: CopyImage(crop); break;
                         case RegionAction.Save: SaveAndCopy(crop); break;
                         case RegionAction.Continue:
-                            SaveAndCopy(crop);
-                            var bounds = overlay.Bounds;
-                            overlay.Refreeze(ScreenGrab.Capture(bounds, !settings.HideCursor));
+                            // Refreeze even if saving failed, or the overlay stays busy and cannot be closed.
+                            // The overlay is excluded from capture (WDA_EXCLUDEFROMCAPTURE), so this grabs the desktop.
+                            try { SaveAndCopy(crop); }
+                            finally { overlay.Refreeze(ScreenGrab.Capture(overlay.Bounds, !settings.HideCursor)); }
                             break;
                         case RegionAction.Upload:
                             waker.Queue("upload", WriteTemp(crop));
@@ -197,8 +198,9 @@ namespace DuckShotDoorbell
                 try
                 {
                     var bounds = new Rectangle(-32000, -32000, 64, 64);
-                    using (var tiny = ScreenGrab.Capture(new Rectangle(0, 0, 64, 64), false))
-                    using (var o = new RegionOverlay((Bitmap)tiny.Clone(), bounds, (a, b, r) => { }))
+                    // A blank bitmap, not a screen grab: capture fails while the screen is off or the session is
+                    // disconnected ("handle is invalid"), and prewarm must not depend on that.
+                    using (var o = new RegionOverlay(new Bitmap(64, 64, PixelFormat.Format32bppRgb), bounds, (a, b, r) => { }))
                     using (var bmp = new Bitmap(64, 64))
                     {
                         o.SetSelectionForTest(new Rectangle(4, 4, 40, 40));

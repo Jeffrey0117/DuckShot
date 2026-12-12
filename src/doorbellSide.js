@@ -4,10 +4,11 @@
 const electron = require("electron");
 const { app, net, clipboard, BrowserWindow, Notification } = electron;
 const path = require("path");
+const os = require("os");
 const fsSync = require("fs");
 const fs = fsSync.promises;
 const { parseCommand, isDoorbellRunning, startDoorbell, createIdleQuitter } = require("./lib/doorbell");
-const { createDoorbellCommandHandler } = require("./lib/doorbellCommands");
+const { createDoorbellCommandHandler, makePathGuards } = require("./lib/doorbellCommands");
 const { imageEntryId } = require("./lib/listImages");
 const { buildProviderChain, uploadWithFallback } = require("./upload/providers");
 
@@ -74,11 +75,16 @@ function attachDoorbell(dukApp, { store }) {
   }
 
   const quit = () => { dukApp.isQuitting = true; app.quit(); };
+  // Same folders the doorbell uses: %TEMP%\duckshot-doorbell, and the save folder or its Pictures\DuckShot fallback.
+  const guards = makePathGuards({
+    tempDir: path.join(os.tmpdir(), "duckshot-doorbell"),
+    saveDirs: () => [store.get("saveDirectory"), path.join(app.getPath("pictures"), "DuckShot")],
+  });
   const handle = createDoorbellCommandHandler({
     onSaved, onUpload, onOcr, quit,
     show: () => dukApp.focusMainWindow(),
     settings: () => dukApp.openSettingsWindow(),
-  });
+  }, guards);
 
   const idle = createIdleQuitter({
     minutes: IDLE_MINUTES,

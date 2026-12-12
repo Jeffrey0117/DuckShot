@@ -1,6 +1,6 @@
 {
   "name": "duckshot",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "DuckShot - 高畫質桌面截圖工具 (Electron)",
   "main": "src/main.js",
   "scripts": {
@@ -93,7 +93,8 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "DuckShot"
+      "shortcutName": "DuckShot",
+      "include": "build/installer.nsh"
     },
     "mac": {
       "target": "dmg",
