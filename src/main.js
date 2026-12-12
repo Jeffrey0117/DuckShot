@@ -25,6 +25,7 @@ const {
 const { buildProviderChain, uploadWithFallback } = require("./upload/providers");
 const createFamily = require("family-kit");
 const { createMemWatch } = require("./lib/memWatch");
+const { attachDoorbell, shouldUseDoorbell, startedQuietly } = require("./doorbellSide");
 
 app.commandLine.appendSwitch('--disable-gpu-sandbox');
 // 常駐的覆蓋層視窗在背景時不能被節流（否則 show 出來第一幀會延遲）
@@ -199,6 +200,8 @@ class ShortcutManager {
   }
 
   register(shortcut, callback) {
+    // 門鈴模式：快捷鍵由門鈴 (doorbell/DuckShotDoorbell) 從 settings.json 讀去註冊，這裡不搶
+    if (this.doorbell) return true;
     // 獲取所有快捷鍵設定
     const shortcuts = store.get("shortcuts") || {};
     const shortcutConfig = shortcuts[shortcut];
@@ -414,23 +417,33 @@ class DukshotApp {
     // Ctrl+Shift+I 開發者工具等）在正式版誤觸。所有截圖快捷鍵改由設定頁自訂。
     electron.Menu.setApplicationMenu(null);
 
+    // 門鈴模式 (doorbell-kit)：快捷鍵、托盤、框選都在門鈴，這裡只做門鈴交過來的事，閒置 10 分鐘自己關
+    this.doorbellMode = shouldUseDoorbell({ store, isDevRun });
+    this.shortcutManager.doorbell = this.doorbellMode;
+    this.suppressFirstShow = this.doorbellMode && startedQuietly(process.argv);
+
     // 創建主視窗
     this.createMainWindow();
 
     // 註冊全域快捷鍵
-    this.registerGlobalShortcuts();
+    if (!this.doorbellMode) this.registerGlobalShortcuts();
 
     // 設定應用事件
     this.setupAppEvents();
 
     // 建立系統托盤
-    this.createTray();
+    if (!this.doorbellMode) this.createTray();
 
     // 設定 IPC 處理器
     this.setupIpcHandlers();
 
-    // 主視窗先上，再預建常駐的截圖覆蓋層（老機器啟動時不要兩個視窗搶 CPU）
-    setTimeout(() => this.prewarmCaptureWindow(), 1500);
+    if (this.doorbellMode) {
+      this.runDoorbellCommand = attachDoorbell(this, { store });
+      this.runDoorbellCommand(process.argv);
+    } else {
+      // 主視窗先上，再預建常駐的截圖覆蓋層（老機器啟動時不要兩個視窗搶 CPU）
+      setTimeout(() => this.prewarmCaptureWindow(), 1500);
+    }
 
     // 2026-12-01 記憶體紀錄 + 保險 (src/lib/memWatch.js): 每 10 分鐘記一行到 mem.log;
     // 主程序超過 1.5GB 又沒在做事 → 安靜重開 (之前開兩週吃到 10GB, OBS 都開不起來)
@@ -477,7 +490,10 @@ class DukshotApp {
     // 視窗準備好後顯示
     this.mainWindow.once("ready-to-show", () => {
       // 2026-12-01 記憶體保險自己重開的 → 不跳主視窗 (使用者沒叫它)
-      if (!process.argv.includes("--quiet-restart")) this.mainWindow.show();
+      // 門鈴叫醒來做背景事 (存檔 toast / 上傳 / 文字辨識) → 也不跳主視窗，只擋第一次
+      const quiet = process.argv.includes("--quiet-restart") || this.suppressFirstShow;
+      this.suppressFirstShow = false;
+      if (!quiet) this.mainWindow.show();
 
       // 套用已儲存的置頂狀態（顯式同步 true/false，並確保層級/工作區狀態正確）
       const alwaysOnTop = store.get("alwaysOnTop") === true;
@@ -2539,7 +2555,11 @@ if (!hasInstanceLock) {
   // 創建應用實例並初始化
   captureApp = new DukshotApp();
   if (!isDevRun) {
-    app.on("second-instance", () => captureApp.focusMainWindow());
+    // 門鈴用 `DuckShot.exe --doorbell <cmd>` 叫醒已經在跑的這份 → 照指令做；一般再點一次捷徑 → 叫出主視窗
+    app.on("second-instance", (_e, argv) => {
+      if (captureApp.runDoorbellCommand && captureApp.runDoorbellCommand(argv)) return;
+      captureApp.focusMainWindow();
+    });
   }
   captureApp.initialize().catch(console.error);
 }

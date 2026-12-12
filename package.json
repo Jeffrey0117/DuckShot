@@ -1,6 +1,6 @@
 {
   "name": "duckshot",
-  "version": "1.2.9",
+  "version": "1.3.0",
   "description": "DuckShot - 高畫質桌面截圖工具 (Electron)",
   "main": "src/main.js",
   "scripts": {
@@ -8,7 +8,8 @@
     "dev": "electron . --dev",
     "test": "node --test \"tests/**/*.test.js\"",
     "build": "electron-builder",
-    "build:win": "electron-builder --win",
+    "build:doorbell": "node scripts/build-doorbell.js",
+    "build:win": "npm run build:doorbell && electron-builder --win",
     "build:mac": "electron-builder --mac",
     "build:linux": "electron-builder --linux",
     "leak-check": "electron scripts/capture-leak-check/main.js"
@@ -73,7 +74,18 @@
           ]
         }
       ],
-      "icon": "assets/icons/app-icon.ico"
+      "icon": "assets/icons/app-icon.ico",
+      "extraResources": [
+        {
+          "from": "doorbell/bin",
+          "to": "doorbell",
+          "filter": [
+            "*.exe",
+            "*.dll",
+            "*.config"
+          ]
+        }
+      ]
     },
     "nsis": {
       "oneClick": false,

@@ -48,12 +48,29 @@ namespace DuckShotDoorbell
             hotkeys = new HotkeyWindow();
             RegisterHotkeys();
             settingsFile.Changed += () => ui.BeginInvoke((Action)OnSettingsChanged);
+            EnableAutostartOnce();
             tray = CreateTray();
             if (Array.IndexOf(args, "--self-test") >= 0) SelfTest();
             else Prewarm();
             Application.Run();
             tray.Visible = false;
             return 0;
+        }
+
+        /// <summary>
+        /// First run of an installed doorbell turns on start-with-Windows once; after that the tray checkbox decides.
+        /// Not for builds run from the repo (the Run entry would point into the source tree).
+        /// </summary>
+        static void EnableAutostartOnce()
+        {
+            var marker = Path.Combine(DataDir, "doorbell-autostart-set");
+            if (File.Exists(marker) || !Application.ExecutablePath.Contains(@"\resources\doorbell\")) return;
+            try
+            {
+                Autostart.Set(AppId, Application.ExecutablePath, true);
+                File.WriteAllText(marker, DateTime.Now.ToString("o"));
+            }
+            catch (Exception e) { Log.Write("autostart failed: " + e.Message); }
         }
 
         static void OnSettingsChanged()

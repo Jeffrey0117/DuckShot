@@ -30,7 +30,10 @@ public class DuckShotSettingsTests
         var s = DuckShotSettings.From(new Dictionary<string, object>());
         Assert.True(s.HideCursor);
         Assert.True(s.DoorbellEnabled);
-        Assert.Equal("Shift+T", s.Region);
+        // Same defaults as DuckShot's ShortcutManager.defaultKeys.
+        Assert.Equal("Alt+A", s.Region);
+        Assert.Equal("PrintScreen", s.Fullscreen);
+        Assert.Equal("Alt+W", s.Window);
     }
 
     [Fact]

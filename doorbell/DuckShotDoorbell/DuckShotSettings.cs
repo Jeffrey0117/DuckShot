@@ -25,9 +25,9 @@ namespace DuckShotDoorbell
             };
             var sc = JsonSettingsFile.ParseObject(Get(d, "shortcuts"));
             if (sc != null && sc.TryGetValue("enabled", out var en) && en is bool b) s.HotkeysEnabled = b;
-            s.Region = Key(sc, "region", "Shift+T");
+            s.Region = Key(sc, "region", "Alt+A");
             s.Fullscreen = Key(sc, "fullscreen", "PrintScreen");
-            s.Window = Key(sc, "window", "Alt+PrintScreen");
+            s.Window = Key(sc, "window", "Alt+W");
             return s;
         }
 
