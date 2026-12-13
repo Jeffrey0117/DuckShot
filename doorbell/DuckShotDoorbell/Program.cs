@@ -25,6 +25,10 @@ namespace DuckShotDoorbell
         static NotifyIcon tray;
         static RegionOverlay overlay;
         static DateTime lastOverlayClosed = DateTime.UtcNow;
+        // The last screenshot that went to the clipboard, so one key can put it back after something else replaced it.
+        static Bitmap lastShot;
+        static ClipboardWatcher clipboardWatcher;
+        static readonly ClipboardGuard clipboardGuard = new ClipboardGuard(TimeSpan.FromSeconds(60));
         static Control ui;
 
         [STAThread]
@@ -51,6 +55,8 @@ namespace DuckShotDoorbell
             settingsFile.Changed += () => ui.BeginInvoke((Action)OnSettingsChanged);
             EnableAutostartOnce();
             tray = CreateTray();
+            clipboardWatcher = new ClipboardWatcher();
+            clipboardWatcher.Changed += OnClipboardChanged;
             if (Array.IndexOf(args, "--self-test") >= 0) SelfTest();
             else Prewarm();
             Application.Run();
@@ -88,6 +94,7 @@ namespace DuckShotDoorbell
             Bind(settings.Region, StartRegion);
             Bind(settings.Fullscreen, CaptureFullscreen);
             Bind(settings.Window, CaptureWindow);
+            Bind(settings.Recopy, RecopyLastShot);
         }
 
         static void Bind(string accel, Action action)
@@ -169,12 +176,51 @@ namespace DuckShotDoorbell
 
         static void CopyImage(Bitmap bmp)
         {
+            PutOnClipboard(bmp);
+            var keep = new Bitmap(bmp);
+            lastShot?.Dispose();
+            lastShot = keep;
+        }
+
+        static void PutOnClipboard(Bitmap bmp)
+        {
             var data = new DataObject();
             var png = new MemoryStream();
             bmp.Save(png, ImageFormat.Png);
             data.SetData("PNG", false, png);
             data.SetData(DataFormats.Bitmap, true, bmp);
             Clipboard.SetDataObject(data, true, 5, 50);
+            clipboardGuard.MarkOwn(ClipboardWatcher.Sequence, DateTime.UtcNow);
+        }
+
+        /// <summary>Hotkey / tray: the last screenshot goes back on the clipboard (after something else replaced it).</summary>
+        static void RecopyLastShot()
+        {
+            if (lastShot == null) { Notify("還沒有截圖可以放回"); return; }
+            try
+            {
+                PutOnClipboard(lastShot);
+                Log.Write("recopy: last screenshot back on the clipboard");
+                Notify("上一張截圖已放回剪貼簿");
+            }
+            catch (Exception e)
+            {
+                Log.Write("recopy failed: " + e.Message);
+                Notify("放回失敗，剪貼簿被別的程式佔用");
+            }
+        }
+
+        static void Notify(string text)
+        {
+            try { tray.ShowBalloonTip(1500, "DuckShot", text, ToolTipIcon.None); } catch { }
+        }
+
+        /// <summary>Evidence for "I copied a screenshot but pasted text": who replaced it, how soon, with what kind of thing.</summary>
+        static void OnClipboardChanged()
+        {
+            var after = clipboardGuard.Overwritten(ClipboardWatcher.Sequence, DateTime.UtcNow);
+            if (after == null) return;
+            Log.Write($"clipboard: screenshot replaced after {after:0.0}s by {ClipboardWatcher.OwnerProcess()} (foreground {ClipboardWatcher.ForegroundProcess()}), now {ClipboardWatcher.Kind()}");
         }
 
         static string WriteTemp(Bitmap bmp)
@@ -259,6 +305,7 @@ namespace DuckShotDoorbell
             var menu = new ContextMenuStrip();
             menu.Items.Add("開啟 DuckShot", null, (s, e) => waker.Send("show"));
             menu.Items.Add("開始區域截圖", null, (s, e) => ui.BeginInvoke((Action)StartRegion));
+            menu.Items.Add("上一張截圖放回剪貼簿", null, (s, e) => ui.BeginInvoke((Action)RecopyLastShot));
             menu.Items.Add("設定", null, (s, e) => waker.Send("settings"));
             var auto = new ToolStripMenuItem("開機自動啟動") { Checked = Autostart.IsOn(AppId) };
             auto.Click += (s, e) => { auto.Checked = !auto.Checked; Autostart.Set(AppId, Application.ExecutablePath, auto.Checked); };

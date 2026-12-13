@@ -9,7 +9,7 @@ namespace DuckShotDoorbell
     /// <summary>The parts of DuckShot's settings.json (electron-store) the doorbell needs.</summary>
     public sealed class DuckShotSettings
     {
-        public string Region, Fullscreen, Window;   // null = that hotkey is off
+        public string Region, Fullscreen, Window, Recopy;   // null = that hotkey is off
         public bool HotkeysEnabled = true;
         public string SaveDirectory;
         public bool HideCursor = true;
@@ -28,6 +28,9 @@ namespace DuckShotDoorbell
             s.Region = Key(sc, "region", "Alt+A");
             s.Fullscreen = Key(sc, "fullscreen", "PrintScreen");
             s.Window = Key(sc, "window", "Alt+W");
+            // Put the last screenshot back on the clipboard. A top-level key, not under "shortcuts":
+            // the settings window rebuilds "shortcuts" with only its three capture keys. "" turns it off.
+            s.Recopy = Get(d, "recopyShortcut") is string rc ? (rc.Trim().Length > 0 ? rc.Trim() : null) : "Ctrl+Alt+V";
             return s;
         }
 
