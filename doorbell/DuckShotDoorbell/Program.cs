@@ -27,6 +27,7 @@ namespace DuckShotDoorbell
         static DateTime lastOverlayClosed = DateTime.UtcNow;
         // The last screenshot that went to the clipboard, so one key can put it back after something else replaced it.
         static Bitmap lastShot;
+        static string copyDetail = "";
         static ClipboardWatcher clipboardWatcher;
         static readonly ClipboardGuard clipboardGuard = new ClipboardGuard(TimeSpan.FromSeconds(60));
         static Control ui;
@@ -125,6 +126,9 @@ namespace DuckShotDoorbell
         static void OnRegionAction(RegionAction act, Bitmap crop, Rectangle screenRect)
         {
             if (crop == null) return; // cancel
+            // The overlay stays frozen on screen until this returns, so a slow copy or save feels like a hang: time it.
+            var sw = Stopwatch.StartNew();
+            copyDetail = "";
             using (crop)
             {
                 try
@@ -148,6 +152,7 @@ namespace DuckShotDoorbell
                     }
                 }
                 catch (Exception e) { Log.Write($"{act} failed: {e}"); }
+                Log.Write($"[perf] action {act} {sw.ElapsedMilliseconds}ms ({copyDetail}{crop.Width}x{crop.Height})");
             }
         }
 
@@ -169,8 +174,11 @@ namespace DuckShotDoorbell
             var dir = SaveFile.ResolveDir(settings.SaveDirectory);
             Directory.CreateDirectory(dir);
             var path = Path.Combine(dir, SaveFile.FileName(DateTime.UtcNow));
+            var sw = Stopwatch.StartNew();
             bmp.Save(path, ImageFormat.Png);
+            var fileMs = sw.ElapsedMilliseconds;
             CopyImage(bmp);
+            copyDetail = $"file {fileMs} + " + copyDetail;
             waker.Queue("saved", path);
         }
 
@@ -184,12 +192,15 @@ namespace DuckShotDoorbell
 
         static void PutOnClipboard(Bitmap bmp)
         {
+            var sw = Stopwatch.StartNew();
             var data = new DataObject();
             var png = new MemoryStream();
             bmp.Save(png, ImageFormat.Png);
+            var encodeMs = sw.ElapsedMilliseconds;
             data.SetData("PNG", false, png);
             data.SetData(DataFormats.Bitmap, true, bmp);
             Clipboard.SetDataObject(data, true, 5, 50);
+            copyDetail = $"encode {encodeMs} + clipboard {sw.ElapsedMilliseconds - encodeMs}, ";
             clipboardGuard.MarkOwn(ClipboardWatcher.Sequence, DateTime.UtcNow);
         }
 
