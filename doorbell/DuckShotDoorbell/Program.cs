@@ -24,6 +24,7 @@ namespace DuckShotDoorbell
         static Waker waker;
         static NotifyIcon tray;
         static RegionOverlay overlay;
+        static DateTime lastOverlayClosed = DateTime.UtcNow;
         static Control ui;
 
         [STAThread]
@@ -103,11 +104,14 @@ namespace DuckShotDoorbell
             if (overlay != null && !overlay.IsDisposed) return;
             var sw = Stopwatch.StartNew();
             var bounds = ScreenGrab.ScreenUnderCursor();
+            var findMs = sw.ElapsedMilliseconds;
             var frozen = ScreenGrab.Capture(bounds, !settings.HideCursor);
             var grabMs = sw.ElapsedMilliseconds;
+            // Rare 3-4 s stalls were seen inside the grab (2026-12-13): log its parts and how long ago the last overlay closed.
+            var detail = $"screen {findMs} + {ScreenGrab.LastTimings}, {(DateTime.UtcNow - lastOverlayClosed).TotalSeconds:0.0}s since last overlay";
             overlay = new RegionOverlay(frozen, bounds, OnRegionAction);
-            overlay.Shown += (s, e) => Log.Write($"[perf] key->visible {sw.ElapsedMilliseconds}ms (grab {grabMs}ms, {bounds.Width}x{bounds.Height})");
-            overlay.FormClosed += (s, e) => { overlay = null; waker.Flush(); };
+            overlay.Shown += (s, e) => Log.Write($"[perf] key->visible {sw.ElapsedMilliseconds}ms (grab {grabMs}ms = {detail}, {bounds.Width}x{bounds.Height})");
+            overlay.FormClosed += (s, e) => { overlay = null; lastOverlayClosed = DateTime.UtcNow; waker.Flush(); };
             overlay.Show();
         }
 
