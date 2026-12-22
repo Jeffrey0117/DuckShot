@@ -618,6 +618,7 @@
     </div>
 
     <script src="js/firstFrame.js"></script>
+    <script src="js/safeHtml.js"></script>
     <script>
       // 高 DPI 螢幕截圖系統
       class HighDPICaptureSystem {
@@ -1664,17 +1665,11 @@
 
             // 由主進程代理上傳（避免 CORS/403）
             const bytes = await this.selectionToPng();
-            // 嘗試從設定讀取 API Key（不存在也可正常上傳）
-            let apiKey;
-            try {
-              const s = await window.electronAPI.settings.get();
-              apiKey = s?.dukApiKey || s?.upload?.dukApiKey;
-            } catch {}
+            // 金鑰由主進程自己從設定讀，頁面不經手
             const result = await window.electronAPI.uploadToDuk({
               bytes,
               filename: "screenshot.png",
-              contentType: "image/png",
-              apiKey
+              contentType: "image/png"
             });
             if (!result?.success || !result.url) {
               throw new Error(result?.error || "上傳失敗");
@@ -1700,51 +1695,13 @@
           const modal = this.uploadModal;
           const content = document.getElementById('uploadModalContent');
 
-          switch (state) {
-            case 'loading':
-              content.innerHTML = `
-                <div class="upload-title">正在上傳...</div>
-                <div class="upload-loading">
-                  <img src="../assets/icons/logo-imgup2.png" alt="Duk Upload" style="width:48px;height:48px;margin-bottom:8px;object-fit:contain;" />
-                  <div class="spinner"></div>
-                  <div>請稍候，正在上傳截圖到伺服器</div>
-                </div>
-              `;
-              break;
-
-            case 'success':
-              content.innerHTML = `
-                <div class="upload-title upload-success">✓ 上傳成功！</div>
-                <div style="color: #28a745; text-align: center; margin: 20px 0; font-size: 16px;">
-                  圖片已成功上傳${data?.providerLabel ? `到 ${data.providerLabel}` : ''}<br>
-                  <span style="font-size: 14px; color: #666; margin-top: 8px; display: block;">
-                    連結已複製到剪貼簿
-                  </span>
-                </div>
-                ${data?.url ? `
-                <div class="upload-links">
-                  <div class="link-row">
-                    <div class="link-label">直連</div>
-                    <div class="link-value" onclick="window.electronAPI.clipboard.writeText('${data.url}')">${data.url}</div>
-                    <button class="copy-btn-small" onclick="window.electronAPI.clipboard.writeText('${data.url}')">複製</button>
-                  </div>
-                </div>` : ''}
-                <div class="modal-buttons">
-                  <button class="modal-btn modal-btn-primary" onclick="window.captureSystem.dismiss()">完成</button>
-                </div>
-              `;
-              break;
-
-            case 'error':
-              content.innerHTML = `
-                <div class="upload-title upload-error">✗ 上傳失敗</div>
-                <div class="error-message">${data || '發生未知錯誤'}</div>
-                <div class="modal-buttons">
-                  <button class="modal-btn modal-btn-primary" onclick="document.getElementById('uploadModal').classList.remove('show'); window.captureSystem.uploadScreenshot()">重試</button>
-                  <button class="modal-btn modal-btn-secondary" onclick="document.getElementById('uploadModal').classList.remove('show')">取消</button>
-                </div>
-              `;
-              break;
+          // 內容由 SafeHtml 產生：圖床回傳的網址與錯誤訊息一律跳脫後才放進頁面
+          content.innerHTML = SafeHtml.uploadModalHtml(state, data);
+          if (state === 'success' && data?.url) {
+            const link = String(data.url);
+            content.querySelectorAll('[data-copy-link]').forEach((el) => {
+              el.addEventListener('click', () => window.electronAPI.clipboard.writeText(link));
+            });
           }
 
           // 顯示彈窗

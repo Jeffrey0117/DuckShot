@@ -9,6 +9,23 @@ const DEFAULT_TIMEOUT_MS = 60000;
 const USER_AGENT = (version) =>
   `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123 Safari/537.36 DuckShot/${version || "1.0"}`;
 
+// 圖床回傳的連結只收 https 網址。回傳值會被複製到剪貼簿、顯示在頁面上，
+// 不能讓圖床（或攔截 TLS 的代理）塞 javascript:、file: 或一段 HTML 進來。
+function httpsUrlOrNull(value) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  try {
+    const u = new URL(value.trim());
+    return u.protocol === "https:" ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+
+// 圖床給的錯誤訊息只留一小段純文字
+function hostMessage(value) {
+  return typeof value === "string" && value.trim() ? value.trim().slice(0, 200) : "";
+}
+
 function createUrusaiProvider(cfg = {}) {
   const token = String(cfg.token || "").trim();
   return {
@@ -28,9 +45,9 @@ function createUrusaiProvider(cfg = {}) {
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json().catch(() => ({}));
-      const url = json?.data?.url_direct;
-      if (json?.status !== "success" || !url) throw new Error(json?.message || "回應格式不符");
-      return { url, deleteUrl: json?.data?.url_delete || null, raw: json };
+      const url = httpsUrlOrNull(json?.data?.url_direct);
+      if (json?.status !== "success" || !url) throw new Error(hostMessage(json?.message) || "回應格式不符");
+      return { url, deleteUrl: httpsUrlOrNull(json?.data?.url_delete), raw: json };
     },
   };
 }
@@ -54,8 +71,8 @@ function createDukProvider(cfg = {}) {
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json().catch(() => ({}));
-      const url = json?.shortUrl || json?.url;
-      if (!url) throw new Error(json?.message || "回應格式不符");
+      const url = httpsUrlOrNull(json?.shortUrl) || httpsUrlOrNull(json?.url);
+      if (!url) throw new Error(hostMessage(json?.message) || "回應格式不符");
       return { url, deleteUrl: null, raw: json };
     },
   };
@@ -72,6 +89,13 @@ function buildProviderChain(settings = {}, env = {}) {
     createUrusaiProvider({ token: urusaiToken }),
     createDukProvider({ apiKey: dukApiKey, enabled: upload.dukEnabled !== false }),
   ];
+}
+
+// 一次上傳請求要用的供應商鏈。金鑰一律只從主進程自己的設定讀：
+// 渲染端 payload 裡的 apiKey 是舊介面留下的欄位，裡面其實是 duk.tw 金鑰，
+// 以前被拿去當 URUSAI token，等於把自家金鑰送給第三方。現在整個忽略。
+function buildChainForRequest(settings = {}, env = {}, _payload = {}) {
+  return buildProviderChain(settings, env);
 }
 
 // 依序嘗試；回傳第一個成功的 { provider, label, url, deleteUrl, raw, attempts }
@@ -103,6 +127,8 @@ module.exports = {
   createUrusaiProvider,
   createDukProvider,
   buildProviderChain,
+  buildChainForRequest,
+  httpsUrlOrNull,
   uploadWithFallback,
   URUSAI_ENDPOINT,
   DUK_ENDPOINT,

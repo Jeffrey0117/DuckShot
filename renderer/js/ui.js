@@ -17,17 +17,8 @@ class UIManager {
 
     const notification = document.createElement("div");
     notification.className = `notification ${type}`;
-    notification.innerHTML = `
-      <div class="notification-icon">
-        <i data-lucide="${this.getNotificationIcon(type)}" class="icon"></i>
-      </div>
-      <div class="notification-content">
-        <div class="notification-message">${message}</div>
-      </div>
-      <button class="notification-close">
-        <i data-lucide="x" class="icon-xs"></i>
-      </button>
-    `;
+    // message 可能帶著圖床回傳的網址或檔名，跳脫後才放進頁面
+    notification.innerHTML = SafeHtml.notificationHtml(message, this.getNotificationIcon(type));
 
     // 關閉按鈕事件
     notification
@@ -457,17 +448,11 @@ class UIManager {
 
       // 透過主進程代理上傳，避免 CORS/403
       const bytes = await blob.arrayBuffer();
-      // 讀取設定中的 API Key（若無則為 undefined）
-      let apiKey;
-      try {
-        const s = await window.electronAPI.settings.get();
-        apiKey = s?.dukApiKey || s?.upload?.dukApiKey;
-      } catch {}
+      // 金鑰由主進程自己從設定讀，頁面不經手
       const result = await window.electronAPI.uploadToDuk({
         bytes,
         filename,
-        contentType: blob.type || "image/png",
-        apiKey
+        contentType: blob.type || "image/png"
       });
       if (!result?.success || !result.url) {
         throw new Error(result?.error || "上傳失敗");

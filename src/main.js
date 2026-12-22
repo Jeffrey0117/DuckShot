@@ -22,7 +22,13 @@ const {
   framePixelSize,
   queryDisplayDevices,
 } = require("./lib/screenSourceMap");
-const { buildProviderChain, uploadWithFallback } = require("./upload/providers");
+const { buildChainForRequest, uploadWithFallback } = require("./upload/providers");
+const { mergeRendererSettings, collectGalleryDirs } = require("./lib/pathGuard");
+const {
+  createOpenFolderHandler,
+  createDeleteFilesHandler,
+  createSaveGalleryTabsHandler,
+} = require("./lib/fileIpc");
 const createFamily = require("family-kit");
 const { createMemWatch } = require("./lib/memWatch");
 const { attachDoorbell, shouldUseDoorbell, startedQuietly } = require("./doorbellSide");
@@ -337,6 +343,10 @@ class DukshotApp {
     // 螢幕來源 ID 快取（display_id → sourceId）：getSources 即使不抓縮圖也要 200-500ms，
     // 啟動時與螢幕配置變更時預先快取，按快捷鍵時零等待。多螢幕依游標所在螢幕挑來源。
     this.cachedScreenSources = null;
+    // 這次執行期間使用者用「選擇資料夾」對話框選過的資料夾（新增圖庫分頁時才認）
+    this.pickedDirs = new Set();
+    // 這次執行期間主進程交給頁面當圖庫的儲存資料夾（改了儲存位置後舊的仍要能操作）
+    this.servedDirs = new Set();
     this.cachedFirstSourceId = null;
     this.isDebug = process.argv.includes("--dev");
     this.originalMainWindowBounds = null; // 記錄主視窗原始位置，供還原使用
@@ -992,22 +1002,15 @@ class DukshotApp {
       }
     });
 
-    // 開啟檔案夾（若未提供路徑，開啟預設截圖資料夾）
-    ipcMain.handle("open-folder", async (event, folderPath) => {
-      try {
-        const targetPath = folderPath || await this.getValidSaveDir();
-        const result = await shell.openPath(targetPath);
-        if (result) {
-          // shell.openPath 返回錯誤字串時表示失敗
-          console.error("Error opening folder:", result);
-          return { success: false, error: result };
-        }
-        return { success: true, path: targetPath };
-      } catch (error) {
-        console.error("Error opening folder:", error);
-        return { success: false, error: error.message };
-      }
+    // 開啟檔案夾（若未提供路徑，開啟預設截圖資料夾）。
+    // 只開圖庫資料夾，而且必須真的是資料夾：shell.openPath 遇到執行檔會直接執行它
+    const openFolder = createOpenFolderHandler({
+      galleryDirs: () => this.galleryDirs(),
+      defaultDir: () => this.getValidSaveDir(),
+      stat: (p) => fs.stat(p),
+      openPath: (p) => shell.openPath(p),
     });
+    ipcMain.handle("open-folder", (_event, folderPath) => openFolder(folderPath));
 
     // 獲取設定
     ipcMain.handle("get-settings", () => {
@@ -1057,6 +1060,7 @@ class DukshotApp {
         if (result.canceled || !result.filePaths || !result.filePaths.length) {
           return { success: false, canceled: true };
         }
+        this.pickedDirs.add(result.filePaths[0]);
         return { success: true, path: result.filePaths[0] };
       } catch (e) {
         return { success: false, error: e.message };
@@ -1067,6 +1071,7 @@ class DukshotApp {
     ipcMain.handle("get-gallery-tabs", async () => {
       try {
         const saveDir = await this.getValidSaveDir();
+        this.servedDirs.add(saveDir);
         let tabs = store.get("galleryTabs");
         if (!Array.isArray(tabs) || tabs.length === 0) {
           tabs = [{ name: "DuckShot", path: saveDir }];
@@ -1077,14 +1082,13 @@ class DukshotApp {
       }
     });
 
-    ipcMain.handle("save-gallery-tabs", (_event, tabs) => {
-      try {
-        store.set("galleryTabs", Array.isArray(tabs) ? tabs : []);
-        return { success: true };
-      } catch (e) {
-        return { success: false, error: e.message };
-      }
+    // 分頁清單同時是「哪些資料夾可以開、可以刪圖」的白名單，頁面只能留下主進程已知的資料夾
+    const saveGalleryTabs = createSaveGalleryTabsHandler({
+      galleryDirs: () => this.galleryDirs(),
+      pickedDirs: () => this.pickedDirs,
+      setTabs: (tabs) => store.set("galleryTabs", tabs),
     });
+    ipcMain.handle("save-gallery-tabs", (_event, tabs) => saveGalleryTabs(tabs));
 
     // 把剛存的截圖搬到分類資料夾（存檔後快速分類 toast 用）
     ipcMain.handle("move-screenshot", async (_event, filePath, targetDir) => {
@@ -1229,7 +1233,14 @@ class DukshotApp {
     });
 
     // 儲存設定（並確保快捷鍵與置頂狀態立即套用）
-    ipcMain.handle("save-settings", (event, settings) => {
+    ipcMain.handle("save-settings", (event, incoming) => {
+      // 儲存資料夾與分頁清單只能經主進程的對話框改，頁面送來的值不採用
+      let settings;
+      try {
+        settings = mergeRendererSettings(incoming, store.store);
+      } catch (e) {
+        return { success: false, error: e.message };
+      }
       store.store = settings;
 
       // 立即同步主視窗置頂狀態（避免使用者關掉後仍維持置頂）
@@ -1500,6 +1511,7 @@ class DukshotApp {
         const requested =
           typeof folderPath === "string" && folderPath.trim() ? folderPath : null;
         const saveDir = await this.getValidSaveDir();
+        if (!requested) this.servedDirs.add(saveDir);
         const dir = requested || saveDir;
         // 只替預設儲存資料夾建目錄（首次啟動還不存在）；瀏覽別的資料夾不應該順手建資料夾
         if (path.resolve(dir) === path.resolve(saveDir)) {
@@ -1594,76 +1606,19 @@ class DukshotApp {
       }
     });
 
-    // 實際刪除檔案（預設移至資源回收桶）
+    // 實際刪除檔案（預設移至資源回收桶）。只刪圖庫資料夾裡的圖片檔
+    const deleteFiles = createDeleteFilesHandler({
+      galleryDirs: () => this.galleryDirs(),
+      trashItem: (p) => shell.trashItem(p),
+      unlink: (p) => fs.unlink(p),
+      stat: (p) => fs.stat(p),
+    });
     ipcMain.handle("delete-files", async (_event, paths, options) => {
-      try {
-        const toTrash = options && options.toTrash !== false;
-        const deleted = [];
-        const failed = [];
-
-        if (!Array.isArray(paths) || paths.length === 0) {
-          return { success: true, deleted: [], failed: [] };
-        }
-
-        for (let p of paths) {
-          if (typeof p !== "string" || p.length === 0) continue;
-          try {
-            // 防呆：若不小心傳來 file:///，轉回系統路徑
-            if (p.startsWith("file:///")) {
-              try {
-                const withoutScheme = p.replace(/^file:\/\/\//, "");
-                const decoded = decodeURIComponent(withoutScheme);
-                if (process.platform === "win32") p = decoded.replace(/\//g, "\\");
-                else p = "/" + decoded;
-              } catch {}
-            }
-
-            let ok = false;
-            let lastErr = null;
-
-            if (toTrash && typeof shell.trashItem === "function") {
-              try {
-                await shell.trashItem(p);
-                ok = true;
-              } catch (e1) {
-                lastErr = e1;
-              }
-            }
-
-            // 退而求其次：直接刪除
-            if (!ok) {
-              try {
-                await fs.unlink(p);
-                ok = true;
-              } catch (e2) {
-                lastErr = e2;
-              }
-            }
-
-            if (ok) {
-              deleted.push({ path: p });
-            } else {
-              failed.push({ path: p, error: lastErr?.message || "Unknown error" });
-            }
-          } catch (e) {
-            failed.push({ path: p, error: e.message });
-          }
-        }
-
-        // 詳細記錄
-        try {
-          console.log("[delete-files] result:", {
-            toTrash,
-            total: paths.length,
-            deleted: deleted.length,
-            failed: failed
-          });
-        } catch {}
-
-        return { success: failed.length === 0, deleted, failed };
-      } catch (e) {
-        return { success: false, error: e.message, deleted: [], failed: [] };
+      const result = await deleteFiles(paths, options);
+      if (result.failed && result.failed.length) {
+        console.warn("[delete-files] failed:", result.failed.length, "of", Array.isArray(paths) ? paths.length : 0);
       }
+      return result;
     });
 
     // 由主進程代理上傳圖片（避免 CORS / TLS 攔截）。
@@ -1672,17 +1627,13 @@ class DukshotApp {
     ipcMain.handle("upload-duk", async (event, payload) => {
       try {
         if (!this.isTrustedSender(event.sender)) return { success: false, error: "拒絕的來源" };
-        const { bytes, filename, contentType, apiKey } = payload || {};
+        const { bytes, filename, contentType } = payload || {};
         if (!bytes) return { success: false, error: "缺少圖片位元組" };
         const buffer = toImageBuffer(bytes);
         if (buffer.length > 64 * 1024 * 1024) return { success: false, error: "圖片過大" };
 
-        // 渲染端傳入的金鑰（舊介面）視為 URUSAI token 覆寫
-        const settings = { ...store.store };
-        if (apiKey && typeof apiKey === "string" && apiKey.trim()) {
-          settings.upload = { ...(settings.upload || {}), urusaiToken: apiKey.trim() };
-        }
-        const chain = buildProviderChain(settings, process.env);
+        // 金鑰只從主進程自己的設定讀；頁面傳來的 apiKey 不採用（以前會把 duk.tw 金鑰送給 URUSAI）
+        const chain = buildChainForRequest({ ...store.store }, process.env, payload);
 
         // 使用 Electron net.fetch（走 Chromium 網路層 + 系統憑證庫），
         // 才能穿過某些環境（防毒／企業代理）的 TLS 攔截，避免 "fetch failed"。
@@ -2148,6 +2099,18 @@ class DukshotApp {
     return [this.mainWindow, this.captureWindow, this.ocrResultWindow].some(
       (w) => w && !w.isDestroyed() && w.webContents === sender
     );
+  }
+
+  // 主進程認得的圖庫資料夾：儲存資料夾 + 已存的分頁。開資料夾、刪圖都只認這些。
+  async galleryDirs() {
+    const validSaveDir = await this.getValidSaveDir();
+    this.servedDirs.add(validSaveDir);
+    return collectGalleryDirs({
+      validSaveDir,
+      configuredSaveDir: store.get("saveDirectory"),
+      tabs: store.get("galleryTabs"),
+      servedDirs: this.servedDirs,
+    });
   }
 
   // 圖庫允許監看的資料夾：預設儲存資料夾或 galleryTabs 內的分頁
