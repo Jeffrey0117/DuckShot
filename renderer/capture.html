@@ -619,6 +619,7 @@
 
     <script src="js/firstFrame.js"></script>
     <script src="js/safeHtml.js"></script>
+    <script src="js/captureGeometry.js"></script>
     <script>
       // 高 DPI 螢幕截圖系統
       class HighDPICaptureSystem {
@@ -1426,127 +1427,39 @@
 
         showToolbar() {
           if (!this.selection) return;
-
-          const SAFE = 8;   // 與選區距離
-          const MARGIN = 10; // 與視窗邊界距離
-
-          // 量測工具列尺寸（若隱藏則暫時顯示以便量測）
-          const tb = this.toolbar;
-          const wasHidden = tb.style.display === 'none' || getComputedStyle(tb).display === 'none';
-          if (wasHidden) {
-            tb.style.visibility = 'hidden';
-            tb.style.display = 'flex';
-          }
-          const rect = tb.getBoundingClientRect();
-          const tw = Math.max(1, rect.width || 210);
-          const th = Math.max(1, rect.height || 60);
-          if (wasHidden) {
-            tb.style.display = 'none';
-            tb.style.visibility = '';
-          }
-
-          const { x, y, width, height } = this.selection;
-          const vw = window.innerWidth;
-          const vh = window.innerHeight;
-
-          // 候選位置策略：上方優先 -> 下方 -> 左側 -> 右側 -> 最佳可行回退
-          const candidates = [];
-
-          // 上方置中
-          candidates.push({
-            left: Math.round(x + width / 2 - tw / 2),
-            top: Math.round(y - th - SAFE),
-            ok: () => y - SAFE - th >= MARGIN
-          });
-
-          // 下方置中
-          candidates.push({
-            left: Math.round(x + width / 2 - tw / 2),
-            top: Math.round(y + height + SAFE),
-            ok: () => y + height + SAFE + th <= vh - MARGIN
-          });
-
-          // 左側垂直置中
-          candidates.push({
-            left: Math.round(x - tw - SAFE),
-            top: Math.round(y + height / 2 - th / 2),
-            ok: () => x - SAFE - tw >= MARGIN
-          });
-
-          // 右側垂直置中
-          candidates.push({
-            left: Math.round(x + width + SAFE),
-            top: Math.round(y + height / 2 - th / 2),
-            ok: () => x + width + SAFE + tw <= vw - MARGIN
-          });
-
-          // 選擇第一個滿足條件的位置，若無則回退為下方並做邊界鉗制
-          let chosen = candidates.find(c => c.ok());
-          if (!chosen) {
-            chosen = {
-              left: Math.round(x + width / 2 - tw / 2),
-              top: Math.round(y + height + SAFE)
-            };
-          }
-
-          // 視窗邊界鉗制
-          chosen.left = Math.max(MARGIN, Math.min(vw - tw - MARGIN, chosen.left));
-          chosen.top  = Math.max(MARGIN, Math.min(vh - th - MARGIN, chosen.top));
-
-          // 套用
-          this.toolbar.style.left = `${chosen.left}px`;
-          this.toolbar.style.top = `${chosen.top}px`;
+          const pos = this.toolbarPosition();
+          this.toolbar.style.left = `${pos.left}px`;
+          this.toolbar.style.top = `${pos.top}px`;
           this.toolbar.style.display = 'flex';
         }
 
         updateToolbarPosition() {
           if (!this.selection || this.toolbar.style.display === 'none') return;
+          const pos = this.toolbarPosition();
+          this.toolbar.style.left = `${pos.left}px`;
+          this.toolbar.style.top = `${pos.top}px`;
+        }
 
-          const SAFE = 8;
-          const MARGIN = 10;
+        // 工具列該放哪：上方優先 → 下方 → 左側 → 右側，算法在 js/captureGeometry.js
+        toolbarPosition() {
+          const viewport = { width: window.innerWidth, height: window.innerHeight };
+          return CaptureGeometry.placeToolbar(this.selection, this.measureToolbar(), viewport);
+        }
 
-          // 量測工具列尺寸（若不可見則暫時量測）
+        // 量工具列的大小；隱藏中就暫時顯示（看不見）來量，量完藏回去
+        measureToolbar() {
           const tb = this.toolbar;
-          let tw, th;
           const hidden = tb.style.display === 'none' || getComputedStyle(tb).display === 'none';
           if (hidden) {
             tb.style.visibility = 'hidden';
             tb.style.display = 'flex';
-            const r = tb.getBoundingClientRect();
-            tw = Math.max(1, r.width || 210);
-            th = Math.max(1, r.height || 60);
+          }
+          const rect = tb.getBoundingClientRect();
+          if (hidden) {
             tb.style.display = 'none';
             tb.style.visibility = '';
-          } else {
-            const r = tb.getBoundingClientRect();
-            tw = Math.max(1, r.width || 210);
-            th = Math.max(1, r.height || 60);
           }
-
-          const { x, y, width, height } = this.selection;
-          const vw = window.innerWidth;
-          const vh = window.innerHeight;
-
-          const candidates = [
-            { left: Math.round(x + width / 2 - tw / 2), top: Math.round(y - th - SAFE), ok: () => y - SAFE - th >= MARGIN },
-            { left: Math.round(x + width / 2 - tw / 2), top: Math.round(y + height + SAFE), ok: () => y + height + SAFE + th <= vh - MARGIN },
-            { left: Math.round(x - tw - SAFE),           top: Math.round(y + height / 2 - th / 2), ok: () => x - SAFE - tw >= MARGIN },
-            { left: Math.round(x + width + SAFE),        top: Math.round(y + height / 2 - th / 2), ok: () => x + width + SAFE + tw <= vw - MARGIN },
-          ];
-
-          let chosen = candidates.find(c => c.ok());
-          if (!chosen) {
-            chosen = {
-              left: Math.round(x + width / 2 - tw / 2),
-              top: Math.round(y + height + SAFE)
-            };
-          }
-
-          chosen.left = Math.max(MARGIN, Math.min(vw - tw - MARGIN, chosen.left));
-          chosen.top  = Math.max(MARGIN, Math.min(vh - th - MARGIN, chosen.top));
-
-          this.toolbar.style.left = `${chosen.left}px`;
-          this.toolbar.style.top = `${chosen.top}px`;
+          return { width: Math.max(1, rect.width || 210), height: Math.max(1, rect.height || 60) };
         }
 
         // 把目前選區從高解析 canvas 複製到一張剛好大小的 canvas（1:1 物理像素、不平滑）
