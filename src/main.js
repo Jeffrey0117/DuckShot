@@ -34,6 +34,10 @@ const { createMemWatch } = require("./lib/memWatch");
 const { attachDoorbell, shouldUseDoorbell, startedQuietly } = require("./doorbellSide");
 const { createBench } = require("./lib/bench");
 const { planStart, shouldQuitWhenWindowsClose } = require("./lib/startPlan");
+const { SettingsStore } = require("./lib/settingsStore");
+const { ShortcutManager } = require("./lib/shortcutManager");
+const { normalizeShortcutKeys, normalizeSavedShortcuts } = require("./lib/shortcutConfig");
+const { createThumbnailHandler } = require("./lib/thumbnail");
 
 // 啟動量測點：平常不出聲，只有 scripts/startup-bench/run.js 用自己的設定資料夾開起來時才印
 const bench = createBench({ getApp: () => electron.app });
@@ -107,228 +111,8 @@ const HIDE_OFFSCREEN_POS = { x: -10000, y: -10000 };
 const TOAST_WIDTH = 340;
 const TOAST_MARGIN = 16;
 
-// 設定檔案路徑
-const settingsPath = path.join(
-  os.homedir(),
-  "AppData",
-  "Local",
-  "Dukshot",
-  "settings.json"
-);
-
-// 設定存儲類別
-class SettingsStore {
-  constructor() {
-    // 同步載入設定，確保 app 啟動時（註冊全域快捷鍵前）設定已就緒，
-    // 避免快捷鍵以預設值註冊、要重新儲存設定才生效的問題。
-    this.settings = {};
-    this.loadSync();
-  }
-
-  loadSync() {
-    try {
-      const data = require("fs").readFileSync(settingsPath, "utf8");
-      this.settings = JSON.parse(data);
-      this.migrate();
-    } catch (error) {
-      this.settings = this.defaultSettings();
-      this.save();
-    }
-  }
-
-  // 設定遷移：把舊版的桌面預設儲存路徑改為新的「圖片/DuckShot」
-  migrate() {
-    try {
-      const sd = this.settings.saveDirectory;
-      const isOldDesktopDefault =
-        typeof sd === "string" && /[\\/](Desktop|桌面)\/?$/i.test(sd.trim());
-      // 只有在使用者沒有自訂儲存路徑時才遷移，避免覆蓋使用者的選擇
-      const userCustomized = this.settings.customSavePath === true;
-      if (isOldDesktopDefault && !userCustomized) {
-        this.settings.saveDirectory = path.join(os.homedir(), "Pictures", "DuckShot");
-        this.save();
-        console.log("[settings] migrated saveDirectory: Desktop -> Pictures/DuckShot");
-      }
-    } catch (e) {
-      console.warn("[settings] migrate failed:", e.message);
-    }
-  }
-
-  defaultSettings() {
-    return {
-        theme: "light",
-        // 預設儲存到「圖片」資料夾下的 DuckShot 子目錄（可在設定中覆蓋）
-        saveDirectory: path.join(os.homedir(), "Pictures", "DuckShot"),
-        // 僅在開發模式且此設定為 true 時才會自動開啟 DevTools
-        openDevTools: false,
-        // 影像/畫質相關設定
-        highDpiCapture: true,     // 啟用高 DPI 擷取（DPR 感知）
-        smoothing: false,         // 預設關閉影像平滑，避免文字模糊
-        captureQuality: "highest" // 擷取品質：highest, high, medium
-      };
-  }
-
-  async save() {
-    try {
-      await fs.mkdir(path.dirname(settingsPath), { recursive: true });
-      await fs.writeFile(settingsPath, JSON.stringify(this.settings, null, 2));
-    } catch (error) {
-      console.error("Error saving settings:", error);
-    }
-  }
-
-  get(key) {
-    return this.settings[key];
-  }
-
-  set(key, value) {
-    this.settings[key] = value;
-    this.save();
-  }
-
-  get store() {
-    return this.settings;
-  }
-
-  set store(newSettings) {
-    this.settings = newSettings;
-    this.save();
-  }
-}
-
-const store = new SettingsStore();
-
-// 快捷鍵管理器
-class ShortcutManager {
-  constructor() {
-    this.shortcuts = new Map();
-    this.enabled = true;
-    this.defaultKeys = {
-      region: "Alt+A",
-      fullscreen: "PrintScreen",
-      window: "Alt+W"
-    };
-  }
-
-  register(shortcut, callback) {
-    // 門鈴模式：快捷鍵由門鈴 (doorbell/DuckShotDoorbell) 從 settings.json 讀去註冊，這裡不搶
-    if (this.doorbell) return true;
-    // 獲取所有快捷鍵設定
-    const shortcuts = store.get("shortcuts") || {};
-    const shortcutConfig = shortcuts[shortcut];
-    const isEnabled = shortcutConfig ? shortcutConfig.enabled !== false : true;
-
-    if (!isEnabled || !this.enabled) {
-      console.log(`快捷鍵 ${shortcut} 已停用`);
-      return false;
-    }
-
-    // 獲取快捷鍵組合
-    const key = shortcutConfig?.key || this.defaultKeys[shortcut];
-    if (!key) {
-      console.log(`快捷鍵 ${shortcut} 無有效按鍵組合`);
-      return false;
-    }
-
-    try {
-      // 先取消註冊（避免重複）
-      if (globalShortcut.isRegistered(key)) {
-        globalShortcut.unregister(key);
-      }
-
-      // 註冊新的快捷鍵
-      console.log(`嘗試註冊快捷鍵: ${shortcut} -> ${key}`);
-      const success = globalShortcut.register(key, callback);
-      if (success) {
-        this.shortcuts.set(shortcut, { key, callback });
-        console.log(`成功註冊快捷鍵: ${shortcut} -> ${key}`);
-      } else {
-        console.error(`註冊快捷鍵失敗: ${shortcut} -> ${key}`);
-      }
-      return success;
-    } catch (error) {
-      console.error(`Failed to register shortcut ${shortcut}:`, error);
-      return false;
-    }
-  }
-
-  unregister(shortcut) {
-    const data = this.shortcuts.get(shortcut);
-    if (data) {
-      try {
-        globalShortcut.unregister(data.key);
-        this.shortcuts.delete(shortcut);
-        return true;
-      } catch (error) {
-        console.error(`Failed to unregister shortcut ${shortcut}:`, error);
-        return false;
-      }
-    }
-    return false;
-  }
-
-  toggleShortcut(shortcut, enabled) {
-    if (enabled) {
-      const data = this.shortcuts.get(shortcut);
-      if (data) {
-        this.register(shortcut, data.callback);
-      }
-    } else {
-      this.unregister(shortcut);
-    }
-    const shortcuts = store.get("shortcuts") || {};
-    shortcuts[shortcut] = shortcuts[shortcut] || {};
-    shortcuts[shortcut].enabled = enabled;
-    store.set("shortcuts", shortcuts);
-  }
-
-  updateShortcutKey(shortcut, newKey) {
-    // 檢查衝突
-    if (globalShortcut.isRegistered(newKey)) {
-      return { error: "快捷鍵已被使用" };
-    }
-
-    const data = this.shortcuts.get(shortcut);
-    if (!data) {
-      return { error: "快捷鍵不存在" };
-    }
-
-    // 保存原始 callback
-    const originalCallback = data.callback;
-
-    // 更新快捷鍵
-    this.unregister(shortcut);
-    const shortcuts = store.get("shortcuts") || {};
-    shortcuts[shortcut] = shortcuts[shortcut] || {};
-    shortcuts[shortcut].key = newKey;
-    store.set("shortcuts", shortcuts);
-
-    // 使用原始 callback 重新註冊
-    const success = this.register(shortcut, originalCallback);
-
-    return success ? { success: true } : { error: "註冊失敗" };
-  }
-
-  unregisterAll() {
-    this.shortcuts.forEach((data, shortcut) => {
-      this.unregister(shortcut);
-    });
-  }
-
-  toggleGlobal(enabled) {
-    this.enabled = enabled;
-    if (enabled) {
-      // 重新註冊所有快捷鍵
-      this.shortcuts.forEach((data, shortcut) => {
-        this.register(shortcut, data.callback);
-      });
-    } else {
-      // 取消所有快捷鍵
-      this.unregisterAll();
-    }
-    store.set("shortcuts.globalEnabled", enabled);
-  }
-}
+// 設定存在 userData 資料夾裡的 settings.json。同步載入：註冊全域快捷鍵前設定就要就緒
+const store = new SettingsStore({ settingsPath: path.join(userDataPath, "settings.json"), homedir: os.homedir() });
 
 class DukshotApp {
   constructor() {
@@ -356,7 +140,7 @@ class DukshotApp {
     this.isDebug = process.argv.includes("--dev");
     this.originalMainWindowBounds = null; // 記錄主視窗原始位置，供還原使用
     this.originalMainWindowState = null; // 記錄主視窗原始狀態
-    this.shortcutManager = new ShortcutManager();
+    this.shortcutManager = new ShortcutManager({ globalShortcut, store });
     this.tray = null;
     this.isQuitting = false;
     // 常駐覆蓋層：captureActive 表示覆蓋層目前正在截圖中（視窗本身平常是隱藏常駐）
@@ -605,23 +389,28 @@ class DukshotApp {
       return;
     }
 
-    // 區域截圖快捷鍵
-    this.shortcutManager.register("region", () => {
-      console.log("快捷鍵觸發: 區域截圖");
-      this.startRegionCapture();
-    });
+    const callbacks = this.captureShortcutCallbacks();
+    this.shortcutManager.register("region", callbacks.region);
+    this.shortcutManager.register("fullscreen", callbacks.fullscreen);
+    this.shortcutManager.register("window", callbacks.window);
+  }
 
-    // 全螢幕截圖快捷鍵
-    this.shortcutManager.register("fullscreen", () => {
-      console.log("快捷鍵觸發: 全螢幕截圖");
-      this.startFullScreenCapture();
-    });
-
-    // 當前視窗截圖快捷鍵
-    this.shortcutManager.register("window", () => {
-      console.log("快捷鍵觸發: 視窗截圖");
-      this.startActiveWindowCapture();
-    });
+  // 三個截圖快捷鍵按下時各做什麼（啟動註冊、存設定後重註冊、焦點自我修復都用這一份）
+  captureShortcutCallbacks() {
+    return {
+      region: () => {
+        console.log("快捷鍵觸發: 區域截圖");
+        this.startRegionCapture();
+      },
+      fullscreen: () => {
+        console.log("快捷鍵觸發: 全螢幕截圖");
+        this.startFullScreenCapture();
+      },
+      window: () => {
+        console.log("快捷鍵觸發: 視窗截圖");
+        this.startActiveWindowCapture();
+      },
+    };
   }
 
   setupAppEvents() {
@@ -681,28 +470,7 @@ class DukshotApp {
 
         if (this.shortcutManager && this.shortcutManager.shortcuts.size === 0) {
           console.log("[focus] 偵測到已啟用但未註冊任何快捷鍵，嘗試重註冊…");
-          const callbacks = {
-            region: () => {
-              console.log("快捷鍵觸發: 區域截圖");
-              this.startRegionCapture();
-            },
-            fullscreen: () => {
-              console.log("快捷鍵觸發: 全螢幕截圖");
-              this.startFullScreenCapture();
-            },
-            window: () => {
-              console.log("快捷鍵觸發: 視窗截圖");
-              this.startActiveWindowCapture();
-            },
-          };
-          ["region","fullscreen","window"].forEach(type => {
-            const cfg = shortcuts[type];
-            if (!cfg || cfg.enabled === false) return;
-            const key = cfg.key || this.shortcutManager.defaultKeys[type];
-            if (!globalShortcut.isRegistered(key)) {
-              this.shortcutManager.register(type, callbacks[type]);
-            }
-          });
+          this.shortcutManager.reRegisterMissing(shortcuts, this.captureShortcutCallbacks());
           console.log("[focus] 重註冊完成，目前數量：", this.shortcutManager.shortcuts.size);
         }
       } catch (e) {
@@ -883,13 +651,8 @@ class DukshotApp {
       try {
         const shortcuts = store.get("shortcuts") || {};
         const globalEnabled = shortcuts.enabled !== false;
-        const registered = {};
-        if (this.shortcutManager && this.shortcutManager.shortcuts) {
-          this.shortcutManager.shortcuts.forEach((val, type) => {
-            registered[type] = val?.key || null;
-          });
-        }
-        const count = this.shortcutManager ? this.shortcutManager.shortcuts.size : 0;
+        const registered = this.shortcutManager.registeredKeys();
+        const count = this.shortcutManager.shortcuts.size;
         return { success: true, globalEnabled, count, registered };
       } catch (e) {
         return { success: false, error: e.message, globalEnabled: false, count: 0, registered: {} };
@@ -1288,127 +1051,14 @@ class DukshotApp {
         console.warn("[save-settings] 同步置頂狀態失敗:", e.message);
       }
 
-      // 若帶有快捷鍵設定，立即套用（防止前端未呼叫 update-shortcuts 的情況）
+      // 若帶有快捷鍵設定，立即套用（防止前端未呼叫 update-shortcuts 的情況）。
+      // 新舊兩種結構都收；註冊不成的這裡不回報，設定頁另外呼叫 update-shortcuts 拿逐項結果
       if (settings && settings.shortcuts) {
         try {
-          // 與 update-shortcuts 相同的正規化與註冊流程（內嵌精簡版）
-          const normalizeAccelerator = (acc) => {
-            if (!acc || typeof acc !== "string") return acc;
-            let a = acc
-              .replace(/\bControl\b/g, "Ctrl")
-              .replace(/\bOption\b/g, "Alt")
-              .replace(/\bReturn\b/g, "Enter");
-            const parts = a.split("+").filter(Boolean);
-            const mods = new Set([
-              "CommandOrControl",
-              "Command",
-              "Ctrl",
-              "Alt",
-              "Shift",
-              "Super",
-            ]);
-            const order = [
-              "CommandOrControl",
-              "Command",
-              "Ctrl",
-              "Alt",
-              "Shift",
-              "Super",
-            ];
-            const ordered = [];
-            for (const m of order) if (parts.includes(m)) ordered.push(m);
-            const keys = parts.filter((p) => !mods.has(p));
-            const key = keys.length ? keys[keys.length - 1] : "";
-            return [...ordered, key].filter(Boolean).join("+");
-          };
-
-          const isSupportedAccelerator = (acc) => {
-            if (!acc || typeof acc !== "string") return false;
-            const parts = acc.split("+").filter(Boolean);
-            const modifiers = new Set([
-              "CommandOrControl",
-              "Command",
-              "Ctrl",
-              "Alt",
-              "Shift",
-              "Super",
-            ]);
-            // 單鍵允許（F鍵/功能鍵等），或 2~3 鍵：1~2 個修飾鍵 + 1 個主鍵
-            if (parts.length === 1) return true;
-            if (parts.length >= 2 && parts.length <= 3) {
-              const mainKeys = parts.filter(p => !modifiers.has(p));
-              const modKeys = parts.filter(p => modifiers.has(p));
-              return mainKeys.length === 1 && modKeys.length >= 1 && modKeys.length <= 2;
-            }
-            return false;
-          };
-
-          // 兼容兩種結構：
-          // A) 新結構：{ region:{key,enabled}, fullscreen:{...}, window:{...}, enabled:true }
-          // B) 舊結構：{ regionCapture:"...", fullScreenCapture:"...", activeWindowCapture:"...", enableHotkeys:true }
-          let normalized = {};
-          const s = settings.shortcuts || {};
-          if (s.region || s.fullscreen || s.window) {
-            // A 格式
-            normalized = JSON.parse(JSON.stringify(s));
-            ["region", "fullscreen", "window"].forEach((t) => {
-              if (normalized[t] && typeof normalized[t].key === "string") {
-                normalized[t].key = normalizeAccelerator(normalized[t].key);
-              }
-              if (normalized[t] && typeof normalized[t].enabled === "undefined") {
-                normalized[t].enabled = true;
-              }
-            });
-            if (typeof normalized.enabled === "undefined") normalized.enabled = true;
-          } else {
-            // B 格式 → 轉換成 A 格式
-            const mapBtoA = {
-              region: s.regionCapture,
-              fullscreen: s.fullScreenCapture,
-              window: s.activeWindowCapture,
-            };
-            normalized.enabled = s.enableHotkeys !== false;
-            ["region", "fullscreen", "window"].forEach((t) => {
-              const keyStr = mapBtoA[t];
-              if (typeof keyStr === "string" && keyStr.trim().length > 0) {
-                const key = normalizeAccelerator(keyStr.trim());
-                normalized[t] = { key, enabled: true };
-              }
-            });
-          }
-
-          // 先取消所有現有的快捷鍵
-          this.shortcutManager.unregisterAll();
-
-          // 儲存快捷鍵設定
-          store.set("shortcuts", normalized);
-
-          // 重新註冊
-          const callbacks = {
-            region: () => {
-              console.log("快捷鍵觸發: 區域截圖");
-              this.startRegionCapture();
-            },
-            fullscreen: () => {
-              console.log("快捷鍵觸發: 全螢幕截圖");
-              this.startFullScreenCapture();
-            },
-            window: () => {
-              console.log("快捷鍵觸發: 視窗截圖");
-              this.startActiveWindowCapture();
-            },
-          };
-
-          const globalEnabled = normalized.enabled !== false;
-          if (globalEnabled) {
-            ["region", "fullscreen", "window"].forEach((type) => {
-              const cfg = normalized[type];
-              if (!cfg || cfg.enabled === false) return;
-              const key = cfg.key || this.shortcutManager.defaultKeys[type];
-              if (!isSupportedAccelerator(key)) return;
-              this.shortcutManager.register(type, callbacks[type]);
-            });
-          }
+          this.shortcutManager.applyConfig(
+            normalizeSavedShortcuts(settings.shortcuts),
+            this.captureShortcutCallbacks()
+          );
         } catch (e) {
           console.warn("[save-settings] Apply shortcuts immediately failed:", e.message);
         }
@@ -1426,114 +1076,10 @@ class DukshotApp {
     // 更新快捷鍵設定（回傳逐項結果，便於前端提示）
     ipcMain.handle("update-shortcuts", (event, shortcuts) => {
       console.log("更新快捷鍵設定:", shortcuts);
-
-      // 內部正規化：確保符合 Electron Accelerator
-      const normalizeAccelerator = (acc) => {
-        if (!acc || typeof acc !== 'string') return acc;
-        let a = acc
-          .replace(/\bControl\b/g, 'Ctrl')
-          .replace(/\bOption\b/g, 'Alt')
-          .replace(/\bReturn\b/g, 'Enter');
-
-        const parts = a.split('+').filter(Boolean);
-        const mods = new Set(['CommandOrControl','Command','Ctrl','Alt','Shift','Super']);
-        const order = ['CommandOrControl','Command','Ctrl','Alt','Shift','Super'];
-        const ordered = [];
-        for (const m of order) if (parts.includes(m)) ordered.push(m);
-        const keys = parts.filter(p => !mods.has(p));
-        const key = keys.length ? keys[keys.length - 1] : '';
-        return [...ordered, key].filter(Boolean).join('+');
-      };
-
-      // 僅支援：單鍵（F1~F12/PrintScreen 等）或 2 鍵（1 修飾鍵 + 1 主鍵）
-      const isSupportedAccelerator = (acc) => {
-        if (!acc || typeof acc !== 'string') return false;
-        const parts = acc.split('+').filter(Boolean);
-        const modifiers = new Set(['CommandOrControl','Command','Ctrl','Alt','Shift','Super']);
-        // 單鍵允許，或 2~3 鍵：1~2 個修飾鍵 + 1 個主鍵
-        if (parts.length === 1) return true;
-        if (parts.length >= 2 && parts.length <= 3) {
-          const mainKeys = parts.filter(p => !modifiers.has(p));
-          const modKeys = parts.filter(p => modifiers.has(p));
-          return mainKeys.length === 1 && modKeys.length >= 1 && modKeys.length <= 2;
-        }
-        return false;
-      };
-
-      // 先做一份正規化副本
-      const normalized = JSON.parse(JSON.stringify(shortcuts || {}));
-      ['region','fullscreen','window'].forEach(t => {
-        if (normalized[t] && typeof normalized[t].key === 'string') {
-          normalized[t].key = normalizeAccelerator(normalized[t].key);
-        }
-      });
-
-      const failures = [];
-      const warnings = [];
-
-      // 保存原有的 callback
-      const callbacks = {
-        region: () => {
-          console.log("快捷鍵觸發: 區域截圖");
-          this.startRegionCapture();
-        },
-        fullscreen: () => {
-          console.log("快捷鍵觸發: 全螢幕截圖");
-          this.startFullScreenCapture();
-        },
-        window: () => {
-          console.log("快捷鍵觸發: 視窗截圖");
-          this.startActiveWindowCapture();
-        },
-      };
-
-      // 先取消所有現有的快捷鍵
-      this.shortcutManager.unregisterAll();
-
-      // 儲存快捷鍵設定
-      store.set("shortcuts", normalized);
-
-      const globalEnabled = normalized.enabled !== false;
-
-      if (globalEnabled) {
-        // 逐一註冊並收集失敗原因
-        ["region", "fullscreen", "window"].forEach((type) => {
-          const cfg = normalized[type];
-          if (!cfg || cfg.enabled === false) return;
-
-          const key = cfg.key || this.shortcutManager.defaultKeys[type];
-
-          // 規則：僅支援單鍵或 2 鍵（1 修飾鍵 + 1 主鍵）
-          if (!isSupportedAccelerator(key)) {
-            failures.push({
-              type,
-              key,
-              reason: "本版本僅支援單鍵（F1~F12/PrintScreen）或 2 鍵（1 修飾鍵 + 1 主鍵）",
-            });
-            return;
-          }
-
-          // Windows 上 PrintScreen 搭配修飾鍵在部分系統可能無法註冊
-          const isWin = process.platform === "win32";
-          const hasModifier = typeof key === "string" && key.includes("+");
-          if (isWin && typeof key === "string" && key.includes("PrintScreen") && hasModifier) {
-            warnings.push({ type, key, reason: "Windows 可能不支援帶修飾鍵的 PrintScreen 快捷鍵" });
-          }
-
-          const ok = this.shortcutManager.register(type, callbacks[type]);
-          if (!ok) {
-            failures.push({
-              type,
-              key,
-              reason:
-                globalShortcut.isRegistered(key)
-                  ? "按鍵已被其他程式或系統佔用"
-                  : "Electron 無法註冊該快捷鍵（可能被系統保留）",
-            });
-          }
-        });
-      }
-
+      const { failures, warnings } = this.shortcutManager.applyConfig(
+        normalizeShortcutKeys(shortcuts),
+        this.captureShortcutCallbacks()
+      );
       return { success: failures.length === 0, failures, warnings };
     });
 
@@ -1569,75 +1115,13 @@ class DukshotApp {
       return { success: this.watchFolder(dir) };
     });
 
-    // 新增獨立的縮圖生成 API（按需調用）
-    // 縮圖快取（記憶體 LRU）
-    const crypto = require("crypto");
-    const THUMB_CACHE_MAX = 300;
-    const thumbMemCache = new Map(); // key -> dataURL
-    function thumbKey(filePath, mtimeMs, width) {
-      return `${filePath}|${mtimeMs}|w${width}`;
-    }
-    function thumbCacheGet(key) {
-      if (!thumbMemCache.has(key)) return null;
-      const val = thumbMemCache.get(key);
-      // LRU：移到尾端
-      thumbMemCache.delete(key);
-      thumbMemCache.set(key, val);
-      return val;
-    }
-    function thumbCacheSet(key, dataUrl) {
-      thumbMemCache.set(key, dataUrl);
-      if (thumbMemCache.size > THUMB_CACHE_MAX) {
-        const oldest = thumbMemCache.keys().next().value;
-        thumbMemCache.delete(oldest);
-      }
-    }
-
-    ipcMain.handle("get-thumbnail", async (event, filePath, width = 300) => {
-      this.memWatch?.count("thumb");
-      try {
-        if (!filePath || typeof filePath !== "string") {
-          console.warn("[get-thumbnail] Invalid filePath:", filePath);
-          return null;
-        }
-
-        // 檢查檔案是否存在
-        let stat;
-        try {
-          stat = await fs.stat(filePath);
-        } catch (statError) {
-          console.warn("[get-thumbnail] File not found:", filePath, statError.message);
-          return null;
-        }
-
-        const key = thumbKey(filePath, stat.mtimeMs, width);
-
-        // 記憶體快取命中
-        const cached = thumbCacheGet(key);
-        if (cached) return cached;
-
-        const ni = electron.nativeImage.createFromPath(filePath);
-        if (ni.isEmpty()) {
-          console.warn("[get-thumbnail] nativeImage is empty for:", filePath);
-          return null;
-        }
-
-        const resized = ni.resize({ width, quality: 'good' });
-        if (resized.isEmpty()) {
-          console.warn("[get-thumbnail] Resized image is empty for:", filePath);
-          return null;
-        }
-
-        const dataUrl = resized.toDataURL();
-
-        // 存入快取
-        thumbCacheSet(key, dataUrl);
-        return dataUrl;
-      } catch (error) {
-        console.error("[get-thumbnail] Error generating thumbnail:", error, "for file:", filePath);
-        return null;
-      }
+    // 縮圖按需產生，結果放記憶體 LRU（src/lib/thumbnail.js）
+    const getThumbnail = createThumbnailHandler({
+      stat: (p) => fs.stat(p),
+      createFromPath: (p) => electron.nativeImage.createFromPath(p),
+      onRequest: () => this.memWatch?.count("thumb"),
     });
+    ipcMain.handle("get-thumbnail", (_event, filePath, width) => getThumbnail(filePath, width));
 
     // 實際刪除檔案（預設移至資源回收桶）。只刪圖庫資料夾裡的圖片檔
     const deleteFiles = createDeleteFilesHandler({
@@ -2196,17 +1680,6 @@ class DukshotApp {
     }
   }
 
-  // 直接保存截圖（相容舊呼叫；實作統一在 writeScreenshotFile）
-  async saveScreenshotDirect(imageData, format = "png") {
-    try {
-      const entry = await this.writeScreenshotFile(toImageBuffer(imageData), format);
-      return { success: true, path: entry.path };
-    } catch (error) {
-      console.error("Error saving screenshot:", error);
-      return { success: false, error: error.message };
-    }
-  }
-
   // 開啟（或重用）OCR 結果視窗並開始辨識。
   // requestId 防止並發辨識互相覆寫（後發請求為準）；
   // sendToOcrWindow 的緩衝防止 renderer 尚未註冊監聽就 send（與 toast 相同的競態修法）。
@@ -2432,20 +1905,6 @@ class DukshotApp {
       console.warn(`[getValidSaveDir] Configured path not accessible: ${configured}`);
     }
     return dir;
-  }
-
-  // 取得預設截圖儲存資料夾（同步版本，向下相容）
-  getDefaultSaveDir() {
-    const configured = store.get("saveDirectory");
-    if (
-      configured &&
-      typeof configured === "string" &&
-      configured.trim().length > 0
-    ) {
-      return configured;
-    }
-    // 預設使用「圖片」資料夾下的 DuckShot 子目錄
-    return path.join(os.homedir(), "Pictures", "DuckShot");
   }
 
   // 新增主視窗還原方法
