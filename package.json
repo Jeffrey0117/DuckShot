@@ -112,7 +112,10 @@
     "@google/generative-ai": "^0.24.1",
     "@gutenye/ocr-node": "^1.4.8",
     "family-kit": "github:Jeffrey0117/family-kit#30158a3",
-    "sharp": "^0.33.5",
+    "sharp": "^0.35.6",
     "tesseract.js": "^5.1.1"
+  },
+  "overrides": {
+    "sharp": "$sharp"
   }
 }
