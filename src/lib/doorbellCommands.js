@@ -24,6 +24,11 @@ function makePathGuards({ tempDir, saveDirs }) {
   };
 }
 
+/** True for a command that is background work: DuckShot must not pop (or even build) its main window for it. */
+function startedQuietlyFrom(command) {
+  return !!command && command.cmd !== "show" && command.cmd !== "settings";
+}
+
 function toBounds(args) {
   const n = args.map(Number);
   return n.length === 4 && n.every(Number.isFinite) ? { x: n[0], y: n[1], width: n[2], height: n[3] } : null;
@@ -48,4 +53,4 @@ function createDoorbellCommandHandler(app, guards) {
   };
 }
 
-module.exports = { createDoorbellCommandHandler, makePathGuards };
+module.exports = { createDoorbellCommandHandler, makePathGuards, startedQuietlyFrom };

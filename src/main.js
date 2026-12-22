@@ -32,6 +32,11 @@ const {
 const createFamily = require("family-kit");
 const { createMemWatch } = require("./lib/memWatch");
 const { attachDoorbell, shouldUseDoorbell, startedQuietly } = require("./doorbellSide");
+const { createBench } = require("./lib/bench");
+const { planStart, shouldQuitWhenWindowsClose } = require("./lib/startPlan");
+
+// 啟動量測點：平常不出聲，只有 scripts/startup-bench/run.js 用自己的設定資料夾開起來時才印
+const bench = createBench({ getApp: () => electron.app });
 
 app.commandLine.appendSwitch('--disable-gpu-sandbox');
 // 常駐的覆蓋層視窗在背景時不能被節流（否則 show 出來第一幀會延遲）
@@ -374,17 +379,30 @@ class DukshotApp {
       mw.show();
       mw.focus();
     } else if (electron.app.isReady()) {
+      // 背景叫醒時沒建過主視窗：現在建，而且馬上出現（底色跟主題同色），不等頁面載完才冒出來
       this.createMainWindow();
+      this.mainWindow.show();
+      this.mainWindow.focus();
     }
   }
 
   async initialize() {
     // 等待 Electron 準備完成
     await electron.app.whenReady();
+    bench.mark("ready");
+
+    // 門鈴模式 (doorbell-kit)：快捷鍵、托盤、框選都在門鈴，這裡只做門鈴交過來的事，閒置 10 分鐘自己關
+    this.doorbellMode = shouldUseDoorbell({ store, isDevRun });
+    this.shortcutManager.doorbell = this.doorbellMode;
+    const plan = planStart({ doorbellMode: this.doorbellMode, argv: process.argv, startedQuietly });
+    this.suppressFirstShow = plan.suppressFirstShow;
+    this.warmSourcesOnShow = plan.warmScreenSources !== "now";
 
     // 預先快取螢幕來源 ID（截圖快捷鍵按下時零等待），螢幕配置變更時刷新。
+    // 門鈴模式下截圖在門鈴那邊做，這個暖機（getSources + 一次 PowerShell）只服務主視窗裡的截圖按鈕，
+    // 等主視窗真的出現再跑，不跟 toast／主視窗的載入搶 CPU；沒暖到就按截圖，presentCapture 會自己補查。
     // display-metrics-changed 會連發（工作列自動隱藏、DPI 切換），debounce 後只查一次。
-    this.refreshScreenSourceId();
+    if (!this.warmSourcesOnShow) this.refreshScreenSourceId();
     const scheduleSourceRefresh = () => {
       clearTimeout(this.displayRefreshTimer);
       this.displayRefreshTimer = setTimeout(() => this.refreshScreenSourceId(), 500);
@@ -427,13 +445,9 @@ class DukshotApp {
     // Ctrl+Shift+I 開發者工具等）在正式版誤觸。所有截圖快捷鍵改由設定頁自訂。
     electron.Menu.setApplicationMenu(null);
 
-    // 門鈴模式 (doorbell-kit)：快捷鍵、托盤、框選都在門鈴，這裡只做門鈴交過來的事，閒置 10 分鐘自己關
-    this.doorbellMode = shouldUseDoorbell({ store, isDevRun });
-    this.shortcutManager.doorbell = this.doorbellMode;
-    this.suppressFirstShow = this.doorbellMode && startedQuietly(process.argv);
-
-    // 創建主視窗
-    this.createMainWindow();
+    // 創建主視窗。門鈴叫醒來做背景事（存檔 toast／上傳／文字辨識）時不建：沒人要看圖庫，
+    // 之後按「顯示」時 focusMainWindow 會建（src/lib/startPlan.js）。
+    if (plan.createMainWindow) this.createMainWindow();
 
     // 註冊全域快捷鍵
     if (!this.doorbellMode) this.registerGlobalShortcuts();
@@ -476,9 +490,12 @@ class DukshotApp {
   }
 
   createMainWindow() {
+    this.mainWindowWasOpened = true;
     this.mainWindow = new BrowserWindow({
       width: 900,
       height: 650,
+      // 跟主題同色的底：視窗一出現就是 app 的底色，不是一片白（門鈴「顯示」會在頁面載完前就 show）
+      backgroundColor: store.get("theme") === "dark" ? "#0a0a0a" : "#ffffff",
       minWidth: 800,
       minHeight: 600,
       frame: false, // 隱藏原生標題列
@@ -494,16 +511,41 @@ class DukshotApp {
       show: false, // 先不顯示，等載入完成後再顯示
     });
 
+    bench.watchGallery(this.mainWindow);
+    // 已經出現過（門鈴「顯示」會在頁面載完前就 show）→ ready-to-show 不再 show 一次，
+    // 不然使用者在載入中關掉／縮小視窗，它會自己又跳出來
+    let shownOnce = false;
+    this.mainWindow.once("show", () => {
+      shownOnce = true;
+      bench.mark("main-shown");
+      if (this.warmSourcesOnShow) {
+        this.warmSourcesOnShow = false;
+        setTimeout(() => { if (!this.isQuitting) this.refreshScreenSourceId(); }, 1500);
+      }
+    });
+
+    // 視窗狀態變化通知（放這裡而不是 setupIpcHandlers：主視窗可能晚點才建、也可能重建）
+    this.mainWindow.on("maximize", () => {
+      if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+        this.mainWindow.webContents.send("window-maximized");
+      }
+    });
+    this.mainWindow.on("unmaximize", () => {
+      if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+        this.mainWindow.webContents.send("window-unmaximized");
+      }
+    });
+
     // 載入主界面
     this.mainWindow.loadFile(path.join(__dirname, "../renderer/index.html"));
 
     // 視窗準備好後顯示
     this.mainWindow.once("ready-to-show", () => {
       // 2026-12-01 記憶體保險自己重開的 → 不跳主視窗 (使用者沒叫它)
-      // 門鈴叫醒來做背景事 (存檔 toast / 上傳 / 文字辨識) → 也不跳主視窗，只擋第一次
-      const quiet = process.argv.includes("--quiet-restart") || this.suppressFirstShow;
+      // 只擋第一次 (門鈴模式下背景叫醒根本不建主視窗，見 src/lib/startPlan.js)
+      const quiet = this.suppressFirstShow;
       this.suppressFirstShow = false;
-      if (!quiet) this.mainWindow.show();
+      if (!quiet && !shownOnce) this.mainWindow.show();
 
       // 套用已儲存的置頂狀態（顯式同步 true/false，並確保層級/工作區狀態正確）
       const alwaysOnTop = store.get("alwaysOnTop") === true;
@@ -585,9 +627,13 @@ class DukshotApp {
   setupAppEvents() {
     // 當所有視窗關閉時
     electron.app.on("window-all-closed", () => {
-      if (process.platform !== "darwin") {
-        electron.app.quit();
-      }
+      // 門鈴背景叫醒、從沒開過主視窗：toast 關掉不代表事情做完（可能還在上傳），交給閒置 10 分鐘那個計時器
+      const quit = shouldQuitWhenWindowsClose({
+        platform: process.platform,
+        doorbellMode: this.doorbellMode,
+        mainWindowWasOpened: this.mainWindowWasOpened,
+      });
+      if (quit) electron.app.quit();
     });
 
     // macOS 重新激活應用
@@ -847,19 +893,6 @@ class DukshotApp {
         return { success: true, globalEnabled, count, registered };
       } catch (e) {
         return { success: false, error: e.message, globalEnabled: false, count: 0, registered: {} };
-      }
-    });
-
-    // 視窗狀態變化通知
-    this.mainWindow.on("maximize", () => {
-      if (this.mainWindow && !this.mainWindow.isDestroyed()) {
-        this.mainWindow.webContents.send("window-maximized");
-      }
-    });
-
-    this.mainWindow.on("unmaximize", () => {
-      if (this.mainWindow && !this.mainWindow.isDestroyed()) {
-        this.mainWindow.webContents.send("window-unmaximized");
       }
     });
 
@@ -2338,6 +2371,7 @@ class DukshotApp {
       if (this.toastWindow && !this.toastWindow.isDestroyed()) {
         this.toastWindow.webContents.send("toast-data", this.toastLatestPayload);
         this.toastWindow.showInactive(); // 顯示但不奪焦點
+        bench.mark("toast-shown");
         this.registerToastShortcuts(tabs);
       }
     } catch (e) {
@@ -2424,7 +2458,7 @@ class DukshotApp {
     this.settingsWindow = new BrowserWindow({
       width: 900,
       height: 700,
-      parent: this.mainWindow,
+      parent: this.mainWindow || undefined,
       modal: false,
       webPreferences: {
         nodeIntegration: true,

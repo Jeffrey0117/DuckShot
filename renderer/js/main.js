@@ -92,6 +92,12 @@ class DukshotApp {
       this.ui.updateImageGrid(files);
     });
 
+    // 清單讀不到、畫面上又沒有任何卡片：顯示空狀態（有卡片就留著，不清掉使用者正在看的圖）
+    this.fileManager.on("loadError", () => {
+      const grid = document.getElementById("image-grid");
+      if (!grid || grid.children.length === 0) this.ui.showEmptyState();
+    });
+
     // 刪除/搬走的檔案：釋放其縮圖
     this.fileManager.on("filesDeleted", (files) => {
       for (const f of files || []) this.thumbs?.forget(f.id);
@@ -450,8 +456,8 @@ class DukshotApp {
   }
 
   async initUI() {
-    // 初始化空狀態
-    this.ui.showEmptyState();
+    // 空狀態不在這裡先顯示：等清單回來，真的沒有圖才顯示（updateImageGrid / loadError）。
+    // 先顯示的話，有圖的人每次開啟都會閃一下「開始截圖」，還會白掛鴨鴨家族面板（它會查登錄檔、打 GitHub）。
 
     // 載入圖庫分頁（可瀏覽的資料夾）並設定目前分頁
     await this.initGalleryTabs();

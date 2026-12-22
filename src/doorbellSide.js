@@ -8,7 +8,7 @@ const os = require("os");
 const fsSync = require("fs");
 const fs = fsSync.promises;
 const { parseCommand, isDoorbellRunning, startDoorbell, createIdleQuitter } = require("./lib/doorbell");
-const { createDoorbellCommandHandler, makePathGuards } = require("./lib/doorbellCommands");
+const { createDoorbellCommandHandler, makePathGuards, startedQuietlyFrom } = require("./lib/doorbellCommands");
 const { imageEntryId } = require("./lib/listImages");
 const { buildProviderChain, uploadWithFallback } = require("./upload/providers");
 
@@ -27,8 +27,7 @@ function shouldUseDoorbell({ store, isDevRun }) {
 
 /** True when DuckShot was started by the doorbell for background work (do not pop the main window). */
 function startedQuietly(argv) {
-  const c = parseCommand(argv);
-  return !!c && c.cmd !== "show" && c.cmd !== "settings";
+  return startedQuietlyFrom(parseCommand(argv));
 }
 
 function notify(title, body) {
@@ -95,7 +94,8 @@ function attachDoorbell(dukApp, { store }) {
   app.on("browser-window-focus", () => idle.touch());
 
   // The doorbell normally starts with Windows; bring it back if it is not running (e.g. first run after install).
-  setTimeout(() => { if (!isDoorbellRunning(exe)) startDoorbell(exe); }, 3000);
+  // Not in a measurement run (DUCKSHOT_BENCH): that copy must never start a second doorbell.
+  if (process.env.DUCKSHOT_BENCH !== "1") setTimeout(() => { if (!isDoorbellRunning(exe)) startDoorbell(exe); }, 3000);
 
   return function run(argv) {
     const c = parseCommand(argv);
