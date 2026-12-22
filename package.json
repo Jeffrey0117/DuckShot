@@ -32,7 +32,7 @@
   },
   "homepage": "https://github.com/Jeffrey0117/DuckShot",
   "devDependencies": {
-    "electron": "^38.1.2",
+    "electron": "^38.8.6",
     "electron-builder": "^26.18.0",
     "lucide-static": "^1.68.0"
   },
