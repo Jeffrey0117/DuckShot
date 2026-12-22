@@ -38,6 +38,9 @@ const { SettingsStore } = require("./lib/settingsStore");
 const { ShortcutManager } = require("./lib/shortcutManager");
 const { normalizeShortcutKeys, normalizeSavedShortcuts } = require("./lib/shortcutConfig");
 const { createThumbnailHandler } = require("./lib/thumbnail");
+const { registerWindowIpc } = require("./ipc/windowIpc");
+const { registerOcrIpc } = require("./ipc/ocrIpc");
+const { registerClipboardIpc } = require("./ipc/clipboardIpc");
 
 // 啟動量測點：平常不出聲，只有 scripts/startup-bench/run.js 用自己的設定資料夾開起來時才印
 const bench = createBench({ getApp: () => electron.app });
@@ -577,88 +580,30 @@ class DukshotApp {
   }
 
   setupIpcHandlers() {
-    // 視窗控制 IPC 處理
-    ipcMain.on("minimize-window", () => {
-      if (this.mainWindow) this.mainWindow.minimize();
+    registerWindowIpc({ ipcMain, store, app: this });
+    this.registerDesktopSourcesIpc();
+    this.registerCaptureIpc();
+    this.registerSaveIpc();
+    this.registerSaveDirIpc();
+    this.registerGalleryTabsIpc();
+    registerOcrIpc({
+      ipcMain,
+      store,
+      shell,
+      app: this,
+      // 辨識引擎很重：用到才載，不在啟動時載
+      loadTextExtractor: () => require("./ocr/textExtractor"),
     });
+    this.registerToastIpc();
+    this.registerSettingsIpc();
+    this.registerGalleryIpc();
+    this.registerUploadIpc();
+    registerClipboardIpc({ ipcMain, clipboard, nativeImage: electron.nativeImage, toImageBuffer });
+    this.setupFamily();
+  }
 
-    ipcMain.on("maximize-window", () => {
-      if (this.mainWindow) {
-        if (this.mainWindow.isMaximized()) {
-          this.mainWindow.unmaximize();
-        } else {
-          this.mainWindow.maximize();
-        }
-      }
-    });
-
-    ipcMain.on("close-window", () => {
-      if (this.mainWindow) this.mainWindow.close();
-    });
-
-    // 視窗置頂功能
-    ipcMain.on("toggle-always-on-top", (event, isOnTop) => {
-      if (this.mainWindow && !this.mainWindow.isDestroyed()) {
-        // 使用 normal 層級明確覆寫，並確保不在所有工作區顯示
-        this.mainWindow.setAlwaysOnTop(!!isOnTop, 'normal');
-        try { this.mainWindow.setVisibleOnAllWorkspaces(false); } catch {}
-        // 儲存狀態到設定
-        store.set("alwaysOnTop", !!isOnTop);
-      }
-    });
-
-    // 讀取目前置頂狀態（診斷用）
-    ipcMain.handle("get-always-on-top-state", () => {
-      try {
-        const winOnTop = this.mainWindow && !this.mainWindow.isDestroyed() ? this.mainWindow.isAlwaysOnTop() : null;
-        const setting = store.get("alwaysOnTop") === true;
-        return { success: true, winOnTop, setting };
-      } catch (e) {
-        return { success: false, error: e.message };
-      }
-    });
-
-    // 強制清除置頂（診斷/修復）
-    ipcMain.handle("force-clear-always-on-top", () => {
-      try {
-        if (this.mainWindow && !this.mainWindow.isDestroyed()) {
-          this.mainWindow.setAlwaysOnTop(false, 'normal');
-          try { this.mainWindow.setVisibleOnAllWorkspaces(false); } catch {}
-        }
-        store.set("alwaysOnTop", false);
-        const winOnTop = this.mainWindow && !this.mainWindow.isDestroyed() ? this.mainWindow.isAlwaysOnTop() : null;
-        return { success: true, winOnTop, setting: false };
-      } catch (e) {
-        return { success: false, error: e.message };
-      }
-    });
-
-    // 直接設定置頂（提供設定頁使用的別名事件）
-    ipcMain.on("set-always-on-top", (event, isOnTop) => {
-      try {
-        if (this.mainWindow && !this.mainWindow.isDestroyed()) {
-          this.mainWindow.setAlwaysOnTop(!!isOnTop);
-          store.set("alwaysOnTop", !!isOnTop);
-          console.log("[set-always-on-top] aot=", !!isOnTop);
-        }
-      } catch (e) {
-        console.warn("[set-always-on-top] failed:", e.message);
-      }
-    });
-
-    // 回傳目前已註冊的快捷鍵（供設定頁顯示診斷資訊）
-    ipcMain.handle("get-registered-shortcuts", () => {
-      try {
-        const shortcuts = store.get("shortcuts") || {};
-        const globalEnabled = shortcuts.enabled !== false;
-        const registered = this.shortcutManager.registeredKeys();
-        const count = this.shortcutManager.shortcuts.size;
-        return { success: true, globalEnabled, count, registered };
-      } catch (e) {
-        return { success: false, error: e.message, globalEnabled: false, count: 0, registered: {} };
-      }
-    });
-
+  // 螢幕／視窗來源清單（含縮圖）
+  registerDesktopSourcesIpc() {
     // 獲取螢幕截圖源
     ipcMain.handle("get-desktop-sources", async () => {
       try {
@@ -707,7 +652,10 @@ class DukshotApp {
         return [];
       }
     });
+  }
 
+  // 截圖的開始、連續截圖、覆蓋層回報
+  registerCaptureIpc() {
     // 開始區域截圖
     ipcMain.handle("start-region-capture", () => {
       return this.startRegionCapture();
@@ -780,7 +728,10 @@ class DukshotApp {
       if (!this.captureWindow || event.sender !== this.captureWindow.webContents) return;
       this.hideCaptureWindow();
     });
+  }
 
+  // 存截圖、開資料夾
+  registerSaveIpc() {
     // 儲存截圖（支援可選 label 以利 A/B 命名）
     const MAX_SAVE_BYTES = 64 * 1024 * 1024;
     ipcMain.handle("save-screenshot", async (event, imageData, format, label) => {
@@ -807,7 +758,10 @@ class DukshotApp {
       openPath: (p) => shell.openPath(p),
     });
     ipcMain.handle("open-folder", (_event, folderPath) => openFolder(folderPath));
+  }
 
+  // 讀設定、儲存資料夾、選資料夾
+  registerSaveDirIpc() {
     // 獲取設定
     ipcMain.handle("get-settings", () => {
       return store.store;
@@ -862,7 +816,10 @@ class DukshotApp {
         return { success: false, error: e.message };
       }
     });
+  }
 
+  // 圖庫分頁清單、把截圖搬到分類資料夾
+  registerGalleryTabsIpc() {
     // 圖庫分頁（可瀏覽的資料夾清單）持久化
     ipcMain.handle("get-gallery-tabs", async () => {
       try {
@@ -920,45 +877,10 @@ class DukshotApp {
         return { success: false, error: error.message };
       }
     });
+  }
 
-    // OCR 影像資料上限（base64 字串長度，~48MB 原始圖），防 renderer 餵超大資料
-    const MAX_OCR_IMAGE_CHARS = 64 * 1024 * 1024;
-    const isValidOcrImage = (d) =>
-      typeof d === "string" && d.length > 0 && d.length <= MAX_OCR_IMAGE_CHARS;
-
-    // OCR：截圖 overlay 按 5 → 開結果視窗並辨識
-    ipcMain.handle("ocr-recognize", async (_event, imageData, screenBounds) => {
-      if (!isValidOcrImage(imageData)) {
-        return { success: false, error: "無效的圖片資料" };
-      }
-      // 從截圖 overlay 觸發：overlay 關閉時主視窗先不要跳出來
-      if (this.captureActive) {
-        this.skipNextMainRestore = true;
-      }
-      // 在 IPC 信任邊界驗證 screenBounds 形狀（4 個有限數字），不合法就跳過 UIA
-      const b = screenBounds;
-      const validBounds =
-        b && typeof b === "object" &&
-        [b.x, b.y, b.width, b.height].every((n) => Number.isFinite(n))
-          ? { x: b.x, y: b.y, width: b.width, height: b.height }
-          : null;
-      this.openOcrResultWindow(imageData, validBounds).catch((e) =>
-        console.error("openOcrResultWindow failed:", e)
-      );
-      return { success: true };
-    });
-
-    // OCR：結果視窗內重新框選後對子圖重新辨識（子圖沒有螢幕座標，跳過 UIA）
-    ipcMain.handle("ocr-recognize-region", async (_event, imageData) => {
-      if (!isValidOcrImage(imageData)) {
-        return { success: false, error: "無效的圖片資料" };
-      }
-      this.openOcrResultWindow(imageData, null).catch((e) =>
-        console.error("openOcrResultWindow failed:", e)
-      );
-      return { success: true };
-    });
-
+  // 存檔後的分類 toast
+  registerToastIpc() {
     // toast 依內容回報實際高度，視窗貼齊右下角縮放（砍掉多餘空白）
     ipcMain.on("toast-resize", (event, height) => {
       if (!this.toastWindow || this.toastWindow.isDestroyed()) return;
@@ -973,61 +895,10 @@ class DukshotApp {
         height: h,
       });
     });
+  }
 
-    // OCR：結果視窗 renderer 註冊好監聽後通知主進程 flush 緩衝訊息
-    ipcMain.on("ocr-ready", (event) => {
-      if (!this.ocrResultWindow || this.ocrResultWindow.isDestroyed()) return;
-      if (event.sender !== this.ocrResultWindow.webContents) return;
-      this.ocrWindowReady = true;
-      const pending = this.ocrPendingMessages;
-      this.ocrPendingMessages = [];
-      pending.forEach(([channel, payload]) =>
-        this.ocrResultWindow.webContents.send(channel, payload)
-      );
-    });
-
-    // OCR：Gemini 手動重辨識
-    ipcMain.handle("ocr-gemini", async (_event, imageData) => {
-      try {
-        const { extractWithGemini, formatConfidence } = require("./ocr/textExtractor");
-        const apiKey = store.get("geminiApiKey") || "";
-        const result = await this.track("ocrGemini", () => extractWithGemini(imageData, apiKey));
-        if (result.text) {
-          return {
-            success: true,
-            text: result.text,
-            methodDisplay: formatConfidence(result.method, result.confidence),
-          };
-        }
-        return { success: false, error: result.error || "辨識不到文字" };
-      } catch (error) {
-        return { success: false, error: error.message };
-      }
-    });
-
-    // OCR：結果視窗釘選切換
-    ipcMain.handle("ocr-toggle-pin", () => {
-      if (!this.ocrResultWindow || this.ocrResultWindow.isDestroyed()) return false;
-      const next = !this.ocrResultWindow.isAlwaysOnTop();
-      this.ocrResultWindow.setAlwaysOnTop(next);
-      return next;
-    });
-
-    ipcMain.handle("ocr-is-gemini-available", () => !!store.get("geminiApiKey"));
-
-    // OCR：結果視窗的 🔍 搜尋 / 📷 IG 以預設瀏覽器開啟（僅允許已知目標網域）
-    ipcMain.handle("ocr-open-external", (_event, url) => {
-      try {
-        const u = new URL(url);
-        const allowedHosts = ["www.google.com", "www.instagram.com"];
-        if (u.protocol === "https:" && allowedHosts.includes(u.hostname)) {
-          shell.openExternal(u.href);
-        }
-      } catch {
-        // 非法 URL 直接忽略
-      }
-    });
-
+  // 存設定、設定視窗、快捷鍵
+  registerSettingsIpc() {
     // 儲存設定（並確保快捷鍵與置頂狀態立即套用）
     ipcMain.handle("save-settings", (event, incoming) => {
       // 儲存資料夾與分頁清單只能經主進程的對話框改，頁面送來的值不採用
@@ -1083,6 +954,22 @@ class DukshotApp {
       return { success: failures.length === 0, failures, warnings };
     });
 
+    // 回傳目前已註冊的快捷鍵（供設定頁顯示診斷資訊）
+    ipcMain.handle("get-registered-shortcuts", () => {
+      try {
+        const shortcuts = store.get("shortcuts") || {};
+        const globalEnabled = shortcuts.enabled !== false;
+        const registered = this.shortcutManager.registeredKeys();
+        const count = this.shortcutManager.shortcuts.size;
+        return { success: true, globalEnabled, count, registered };
+      } catch (e) {
+        return { success: false, error: e.message, globalEnabled: false, count: 0, registered: {} };
+      }
+    });
+  }
+
+  // 圖庫：列圖、監看資料夾、縮圖、刪圖
+  registerGalleryIpc() {
     // 列出資料夾圖片：readdir + 並行 stat，一次回傳（含真實 size/mtime 與穩定 id）。
     // 舊版的「稍後背景 stat」在 return 之後才改物件，資料永遠到不了 renderer，是死碼。
     ipcMain.handle("list-screenshots", async (_event, folderPath) => {
@@ -1137,7 +1024,10 @@ class DukshotApp {
       }
       return result;
     });
+  }
 
+  // 上傳到圖床
+  registerUploadIpc() {
     // 由主進程代理上傳圖片（避免 CORS / TLS 攔截）。
     // 供應商鏈：URUSAI!（第三方、免費匿名）優先 → duk.tw（自家）只當備援，且要在設定頁填 API 金鑰才啟用。
     // 任一家失敗自動換下一家；截圖本身一律已存本機，這裡只影響分享連結。
@@ -1176,17 +1066,10 @@ class DukshotApp {
         return { success: false, error: e.message, attempts: e.attempts || [] };
       }
     });
+  }
 
-    // 由主進程寫入剪貼簿（不需視窗焦點，避免 "Document is not focused" 錯誤）
-    ipcMain.handle("clipboard-write-text", (_event, text) => {
-      try {
-        clipboard.writeText(String(text == null ? "" : text));
-        return { success: true };
-      } catch (e) {
-        return { success: false, error: e.message };
-      }
-    });
-
+  // 姊妹 app 面板（family-kit）
+  setupFamily() {
     // 鴨鴨家族：姊妹 app（RePic / ReVid）偵測已安裝、一鍵下載安裝（family-kit）
     try {
       this.family = createFamily({
@@ -1207,21 +1090,6 @@ class DukshotApp {
     } catch (e) {
       console.warn("[family] init failed:", e.message);
     }
-
-    ipcMain.handle("clipboard-write-image", (_event, image) => {
-      try {
-        if (!image) return { success: false, error: "缺少影像資料" };
-        const img =
-          typeof image === "string"
-            ? electron.nativeImage.createFromDataURL(image)
-            : electron.nativeImage.createFromBuffer(toImageBuffer(image));
-        if (img.isEmpty()) return { success: false, error: "影像為空" };
-        clipboard.writeImage(img);
-        return { success: true };
-      } catch (e) {
-        return { success: false, error: e.message };
-      }
-    });
   }
 
   // 快取各螢幕的擷取來源 ID（display_id → sourceId），啟動與螢幕配置變更時呼叫。
