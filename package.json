@@ -113,7 +113,7 @@
     "@gutenye/ocr-node": "^1.4.9",
     "family-kit": "github:Jeffrey0117/family-kit#30158a3",
     "sharp": "^0.35.6",
-    "tesseract.js": "^5.1.1"
+    "tesseract.js": "^7.0.0"
   },
   "overrides": {
     "sharp": "$sharp"
