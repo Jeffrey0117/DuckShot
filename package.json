@@ -34,7 +34,7 @@
   "devDependencies": {
     "electron": "^43.10.1",
     "electron-builder": "^26.18.0",
-    "lucide-static": "^1.68.0"
+    "lucide-static": "^1.95.0"
   },
   "build": {
     "appId": "tw.duk.duckshot",
