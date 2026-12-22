@@ -685,10 +685,6 @@ class DukshotApp {
     }
   }
 
-  toggleMaximize() {
-    // 由主程序處理最大化/還原
-  }
-
   toggleAlwaysOnTop() {
     // 切換置頂狀態
     const pinButton = document.getElementById("btn-pin");
@@ -723,15 +719,6 @@ class DukshotApp {
     // 更新各種 UI 狀態
     this.ui.updateThemeIcon(this.currentTheme);
     // 其他狀態更新...
-  }
-
-  // 公共 API
-  getCurrentFolder() {
-    return this.currentFolder;
-  }
-
-  getSelectedImages() {
-    return Array.from(this.selectedImages);
   }
 
   // 錯誤處理

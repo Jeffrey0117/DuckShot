@@ -141,20 +141,6 @@ class FileManager {
     return `./screenshots/${this.currentFolder}`;
   }
 
-  selectFile(fileId) {
-    const file = this.files.get(fileId);
-    if (file) {
-      this.eventEmitter.emit("fileSelected", file);
-    }
-  }
-
-  deselectFile(fileId) {
-    const file = this.files.get(fileId);
-    if (file) {
-      this.eventEmitter.emit("fileDeselected", file);
-    }
-  }
-
   async deleteFiles(items, options = { toTrash: true }) {
     try {
       if (!Array.isArray(items) || items.length === 0) {
@@ -298,78 +284,6 @@ class FileManager {
     }
   }
 
-  async renameFile(fileId, newName) {
-    try {
-      const file = this.files.get(fileId);
-      if (!file) {
-        throw new Error("File not found");
-      }
-
-      // 驗證檔名
-      if (!this.validateFileName(newName)) {
-        throw new Error("Invalid file name");
-      }
-
-      // 實際實作中會重新命名檔案
-      const oldName = file.name;
-      file.name = newName;
-      file.modifiedAt = new Date().toISOString();
-
-      this.eventEmitter.emit("fileRenamed", file, oldName);
-      this.eventEmitter.emit("filesLoaded", this.getFilteredFiles());
-
-      return true;
-    } catch (error) {
-      console.error("Failed to rename file:", error);
-      throw error;
-    }
-  }
-
-  validateFileName(name) {
-    // 檢查檔名是否有效
-    if (!name || typeof name !== "string") return false;
-    if (name.length === 0 || name.length > 255) return false;
-
-    // 檢查非法字元
-    const invalidChars = /[<>:"/\\|?*]/;
-    if (invalidChars.test(name)) return false;
-
-    // 檢查保留名稱 (Windows)
-    const reservedNames = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
-    const nameWithoutExtension = name.split(".")[0];
-    if (reservedNames.test(nameWithoutExtension)) return false;
-
-    return true;
-  }
-
-  async copyFiles(fileIds, targetFolder) {
-    try {
-      const copiedFiles = [];
-
-      for (const fileId of fileIds) {
-        const file = this.files.get(fileId);
-        if (file) {
-          // 實際實作中會複製檔案
-          const copiedFile = {
-            ...Utils.deepClone(file),
-            id: Utils.generateId(),
-            folder: targetFolder,
-            name: this.generateCopyName(file.name),
-          };
-
-          copiedFiles.push(copiedFile);
-        }
-      }
-
-      this.eventEmitter.emit("filesCopied", copiedFiles, targetFolder);
-
-      return copiedFiles;
-    } catch (error) {
-      console.error("Failed to copy files:", error);
-      throw error;
-    }
-  }
-
   generateCopyName(originalName) {
     const parts = originalName.split(".");
     const extension = parts.pop();
@@ -389,37 +303,6 @@ class FileManager {
 
   isFileNameExists(name) {
     return Array.from(this.files.values()).some((file) => file.name === name);
-  }
-
-  async moveFiles(fileIds, targetFolder) {
-    try {
-      const movedFiles = [];
-
-      for (const fileId of fileIds) {
-        const file = this.files.get(fileId);
-        if (file) {
-          // 實際實作中會移動檔案
-          const oldFolder = file.folder;
-          file.folder = targetFolder;
-          file.modifiedAt = new Date().toISOString();
-
-          movedFiles.push({ file, oldFolder });
-        }
-      }
-
-      this.eventEmitter.emit("filesMoved", movedFiles, targetFolder);
-
-      // 如果移動的檔案不在當前資料夾，從當前列表中移除
-      if (targetFolder !== this.currentFolder) {
-        fileIds.forEach((id) => this.files.delete(id));
-        this.eventEmitter.emit("filesLoaded", this.getFilteredFiles());
-      }
-
-      return movedFiles;
-    } catch (error) {
-      console.error("Failed to move files:", error);
-      throw error;
-    }
   }
 
   async importImages(imageFiles, targetFolder) {
@@ -549,45 +432,6 @@ class FileManager {
     }
     this.eventEmitter.emit("screenshotAdded", file);
     return file;
-  }
-
-  estimateImageSize(dataUrl) {
-    // 估算 Data URL 的檔案大小
-    const base64 = dataUrl.split(",")[1] || "";
-    return Math.floor(base64.length * 0.75); // Base64 解碼後大約是原大小的 75%
-  }
-
-  extractImageDimensions(dataUrl) {
-    // 從 Data URL 提取圖片尺寸 (實際實作中可能需要更複雜的方法)
-    return {
-      width: 1920,
-      height: 1080,
-    };
-  }
-
-  getFileById(fileId) {
-    return this.files.get(fileId);
-  }
-
-  getFilesByFolder(folderName) {
-    return Array.from(this.files.values()).filter(
-      (file) => file.folder === folderName
-    );
-  }
-
-  getAllFiles() {
-    return Array.from(this.files.values());
-  }
-
-  getFileCount() {
-    return this.files.size;
-  }
-
-  getTotalSize() {
-    return Array.from(this.files.values()).reduce(
-      (total, file) => total + (file.size || 0),
-      0
-    );
   }
 
   // 事件監聽
