@@ -32,7 +32,7 @@
 | `02-overlay.png` | 框選後的覆蓋層與工具列 | **這是從主視窗按鈕開出來的那個覆蓋層**；按快捷鍵時使用者看到的是門鈴畫的覆蓋層，這次沒有截。背景是示範用的假桌面 |
 | `03-ocr-english.png` | 文字辨識結果，英文段落 | 真的跑 PaddleOCR 的結果，99% |
 | `04-ocr-chinese.png` | 文字辨識結果，繁中表格 | 真的結果，有錯字（變因→因、溫→温、澀→涩） |
-| `05-sort-toast.png` | 存檔後的分類通知 | 很小（409×89），縮圖幾乎是白的；要用的話建議重拍一張有顏色的 |
+| `05-sort-toast.png` | 存檔後的分類通知 | 視窗本來就小（409×89），放文章裡要留白或放大；要先在圖庫加過別的分頁才會出現 |
 | `06-settings.png` | 設定頁上半：視窗與快捷鍵 | 下半有儲存路徑，會露出使用者名稱，所以沒截 |
 
 要重拍：設一個暫存的 `USERPROFILE`，在裡面放 `AppData\Local\Dukshot\settings.json`（`saveDirectory`、`galleryTabs` 指到示範資料夾），用 `electron . --dev --remote-debugging-port=<port>` 啟動，`agent-browser connect <port>` 後逐個分頁 `screenshot`。文字辨識用 `--test-ocr <圖片>` 開；分類通知會在五秒後自己關，要先對它送一個 `mouseenter` 才截得到。
@@ -44,6 +44,21 @@
 - 主視窗標題寫「Dukshot 截圖鴨鴨(duk.tw)」，存檔檔名是 `Dukshot-…png`，設定資料夾也是 `Dukshot`；對外的名字是 DuckShot。
 - 主視窗「視窗截圖」按鈕的提示寫 `Alt+PrintScreen`，實際預設是 `Alt+W`（`renderer/index.html:56`、`renderer/js/settings.js:22`）。
 - 官網寫「輕巧…不佔資源」「快捷鍵都能在設定頁自訂」，兩句都比程式實際做的多。
+
+## 第二意見（codex、agy，唯讀）
+
+兩家各審了一次這四份草稿，逐條回程式碼核對後：
+
+- **採用**：本體每次存檔都會被叫醒（原稿寫得太輕）；「讀不到才辨識」改成結果導向的說法，因為 PaddleOCR 可能同時先跑；「0.1 秒」量的是覆蓋層出現；上傳在填了 duk.tw 金鑰時會改傳 duk.tw；分類通知那五秒數字鍵是全域的，補進「裝之前先知道」；通路那份的幾個「唯一」「每一版」「都沒有」改成查到的範圍。
+- **沒採用**：把 SmartScreen、上傳去向這幾句當成「承諾」刪掉。它們是提醒不是保證，留著，只把語氣改平。
+- **一句話**：兩家都說 A 最強。最弱 codex 選 C（單機數字當速度承諾）、agy 選 D（拿弱項 OCR 當門面）。
+
+它們另外指出、我看過程式確認是真的，但不屬於文案的事：
+
+- 圖庫右鍵選單的「檢視」「重新命名」沒有接任何動作，「編輯」只會跳「開發中」（`renderer/js/ui.js:398-418`、`518-545`）。截圖或錄示範時會被看到。
+- 設定視窗開了 `nodeIntegration: true`、`contextIsolation: false`（`src/main.js:1790-1792`）。
+- URUSAI 回傳的刪除連結沒有顯示給使用者，傳出去的圖在程式裡刪不掉。
+- 金鑰以明文存在 `settings.json`，移除程式不會清掉那個資料夾。
 
 ## 資料來源
 

@@ -19,7 +19,7 @@
 3. **官網和公開 README 上一張產品畫面都沒有。** `shots/` 這批可以直接用。
 4. **沒有 LICENSE 檔。** README 寫 MIT，GitHub 判定無授權；補了才能講開源，也才進得了多數開源名單。
 5. **repo 的 About 沒填官網網址**；topics 只有 `screenshot`、`screen-capture`、`image-processing`、`utility`，缺 `windows`、`ocr`、`electron`。
-6. **官網的大標「截圖，就是要快。」沒有產品名和 Windows**；`og:image` 是 512×512 的圖示不是寬圖；更新記錄是 JS 載入的，搜尋引擎讀不到。
+6. **官網的大標「截圖，就是要快。」沒有產品名和 Windows**；`og:image` 是 512×512 的圖示不是寬圖；更新記錄是 JS 載入的，不在 HTML 原始碼裡。
 7. **搜尋的字幾乎沒出現**：「截圖軟體」「螢幕擷取」「剪取工具」「開源」在官網和 README 都是 0 次。
 
 ## 會被找到的地方（別人主動搜）
@@ -47,18 +47,18 @@
 
 ## 繞不過去的一關：沒有簽章
 
-沒簽章的安裝檔每一版都會跳 SmartScreen，Windows 11 的 Smart App Control 甚至會直接擋。查到的路：
+照微軟的說明，沒簽章的檔案每個新版本都從零信譽開始，容易跳 SmartScreen；Windows 11 的 Smart App Control 可能直接擋。查到的路：
 
 - **Azure Artifact Signing**：月費約 10 美元，但個人開發者只開放美國和加拿大，台灣不在名單上。
 - **SignPath Foundation**：開源專案免費。條件包括 OSI 授權（所以要先有 LICENSE 檔）、可從原始碼重現的建置、網站上有簽章政策；app 會把資料送到外面的話還要有隱私說明。
-- **Microsoft Store**：個人註冊已免費，包成 MSIX 由微軟簽，是唯一完全不跳警告的路；現在的 NSIS 安裝檔不能直接上。
+- **Microsoft Store**：個人註冊已免費，包成 MSIX 由微軟簽，查到的資料說這條路不會跳警告；現在的 NSIS 安裝檔不能直接上。
 - **維持現狀**：照官網現在的做法，明講會跳警告、怎麼按。
 
 ## 站得住的位置
 
 查了八個同類工具（Windows 剪取工具、ShareX、Snipaste、PixPin、PicPick、Lightshot、Greenshot、PowerToys Text Extractor）：
 
-- **別人沒有的**：存檔後按數字歸檔。八個裡沒有一個有。
+- **別人沒有的**：存檔後按數字歸檔。查的這八個的功能頁上都沒看到。
 - **別人做得比較繞的**：框選後一鍵拿到分享連結。ShareX 做得到但要先設流程；剪取工具、Snipaste、PixPin 沒有。
 - **有對手的**：不用裝語言包的本機 OCR。PixPin 也有，而且列了繁體中文；DuckShot 的繁中實測會錯字，這一點不要當主打。
 - **明顯輸的**：標註、長截圖、錄影、釘圖；簽章與知名度；只有 Windows 和繁中介面。
