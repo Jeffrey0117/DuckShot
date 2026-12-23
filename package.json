@@ -7,7 +7,7 @@
     "start": "electron .",
     "dev": "electron . --dev",
     "test": "node --test \"tests/**/*.test.js\"",
-    "build": "electron-builder",
+    "build": "npm run build:win",
     "build:doorbell": "node scripts/build-doorbell.js",
     "build:win": "npm run build:doorbell && electron-builder --win",
     "build:mac": "electron-builder --mac",
@@ -57,11 +57,19 @@
       "!node_modules/onnxruntime-node/bin/napi-v*/{darwin,linux}/**",
       "!node_modules/onnxruntime-node/bin/napi-v*/win32/arm64/**",
       "!node_modules/onnxruntime-node/bin/napi-v*/win32/x64/{DirectML.dll,dxcompiler.dll,dxil.dll}",
-      "!node_modules/tesseract.js-core/tesseract-core.{js,wasm,wasm.js}",
-      "!node_modules/tesseract.js-core/tesseract-core-simd.{js,wasm,wasm.js}",
-      "!node_modules/**/*.{map,md,markdown,ts,d.ts}",
-      "!node_modules/**/{test,tests,__tests__,docs,example,examples}/**",
-      "!node_modules/@gutenye/ocr-node/src/**"
+      "!node_modules/onnxruntime-node/script/**",
+      "!node_modules/tesseract.js-core/*.wasm.js",
+      "!node_modules/tesseract.js-core/*-lstm.{js,wasm}",
+      "!node_modules/tesseract.js-core/tesseract-core-simd.{js,wasm}",
+      "!node_modules/tesseract.js/{dist,scripts}/**",
+      "!node_modules/zlibjs/**",
+      "!node_modules/@gutenye/ocr-models/assets/*cls_infer.onnx",
+      "!node_modules/@gutenye/ocr-node/src/**",
+      "!node_modules/js-clipper/{demo.*,formatter.js,vendor/**}",
+      "!node_modules/sharp/{src,install}/**",
+      "!node_modules/**/*.{map,md,markdown,ts,d.ts,d.cts,d.mts}",
+      "!node_modules/**/*.test.js",
+      "!node_modules/**/{test,tests,__tests__,docs,example,examples}/**"
     ],
     "win": {
       "target": [
