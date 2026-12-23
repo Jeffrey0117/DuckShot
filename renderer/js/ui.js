@@ -111,7 +111,10 @@ class UIManager {
   }
 
   // 創建模態對話框
+  // title 與按鈕文字當純文字（會跳脫）；content 是 HTML，
+  // 呼叫端要自己用 SafeHtml.escapeHtml 處理裡面的外來字串（檔名、路徑）。
   createModal(title, content, buttons = []) {
+    const esc = SafeHtml.escapeHtml;
     this.closeModal(); // 先關閉現有的模態
 
     const overlay = document.getElementById("modal-overlay");
@@ -122,7 +125,7 @@ class UIManager {
 
     modal.innerHTML = `
       <div class="modal-header">
-        <h3 class="modal-title">${title}</h3>
+        <h3 class="modal-title">${esc(title)}</h3>
         <button class="modal-close">
           <i data-lucide="x" class="icon-sm"></i>
         </button>
@@ -137,10 +140,8 @@ class UIManager {
           ${buttons
             .map(
               (btn) => `
-            <button class="btn ${btn.class || "btn-secondary"}" data-action="${
-                btn.action || ""
-              }">
-              ${btn.text}
+            <button class="btn ${esc(btn.class || "btn-secondary")}">
+              ${esc(btn.text)}
             </button>
           `
             )
@@ -193,7 +194,7 @@ class UIManager {
   // 顯示確認對話框
   showConfirmDialog(title, message, confirmText = "確認", cancelText = "取消") {
     return new Promise((resolve) => {
-      this.createModal(title, `<p>${message}</p>`, [
+      this.createModal(title, `<p>${SafeHtml.escapeHtml(message)}</p>`, [
         {
           text: cancelText,
           class: "btn-secondary",
@@ -488,11 +489,11 @@ class UIManager {
       "圖片檢視",
       `
       <div style="text-align: center;">
-        <img src="${file.path}" alt="${
+        <img src="${SafeHtml.escapeHtml(file.path)}" alt="${SafeHtml.escapeHtml(
         file.name
-      }" style="max-width: 100%; max-height: 60vh; object-fit: contain;">
+      )}" style="max-width: 100%; max-height: 60vh; object-fit: contain;">
         <div style="margin-top: 1rem; color: var(--text-secondary);">
-          <strong>${file.name}</strong><br>
+          <strong>${SafeHtml.escapeHtml(file.name)}</strong><br>
           ${file.size ? Utils.formatFileSize(file.size) : ""} • 
           ${file.createdAt ? Utils.formatDate(file.createdAt) : ""}
         </div>
