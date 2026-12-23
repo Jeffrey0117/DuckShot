@@ -99,3 +99,9 @@ test("安裝腳本：開機啟動原本開著的，更新後指到新的安裝�
   // Same value the doorbell writes itself: the exe path in double quotes.
   assert.match(install, /WriteRegStr HKCU "[^"]+" "Doorbell-duckshot" '"\$INSTDIR\\resources\\doorbell\\DuckShotDoorbell\.exe"'/);
 });
+
+test("安裝檔不用差量更新的壓縮方式（沒有東西會下載差量，白白大 11 MB）", () => {
+  // Turn this back on only together with an updater that reads the .blockmap.
+  assert.equal(pkg.build.nsis.differentialPackage, false);
+  assert.equal(fs.existsSync(path.join(root, "node_modules", "electron-updater")), false);
+});
