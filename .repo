@@ -1,12 +1,13 @@
 {
   "repo": 1,
   "name": "DuckShot",
-  "what": "DuckShot - 高畫質桌面截圖工具 (Electron)",
+  "what": "Windows 上的截圖工具：按快捷鍵框選、抓全螢幕或視窗，存檔、複製、上傳圖床或辨識文字，附一個瀏覽截圖資料夾的圖庫。",
   "kind": "app",
   "work": {
-    "guide": "CLAUDE.md",
+    "guide": "README.md",
     "run": "npm run dev",
     "test": "npm test",
-    "build": "npm run build"
-  }
+    "build": "npm run build:win"
+  },
+  "uses": ["doorbell-kit", "family-kit", "upimg"]
 }
